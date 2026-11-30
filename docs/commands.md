@@ -105,6 +105,10 @@ Writes every profile's model assignments to FILE so they can be imported on
 another computer. Read-only on the store. FILE is written atomically with mode
 `0600`. An existing FILE is refused unless `--force`; a directory or other
 non-regular file is always refused, and so is a store with no profiles.
+The profiles must pass the same checks `import FILE` applies (see its
+Validation paragraph); otherwise export fails with `cannot export: invalid
+profiles: ...` and writes nothing. With `--force` the replaced file also ends
+up with mode `0600`.
 
 The file holds only the profiles: `templates.json` (this machine's gentle-ai
 agents) and the transient `sddCleanup` flag are not exported. Format:

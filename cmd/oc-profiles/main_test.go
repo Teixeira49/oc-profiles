@@ -561,3 +561,22 @@ func TestImportWithoutFileUnchanged(t *testing.T) {
 		t.Fatalf("import --force: %v\n%s", err, out)
 	}
 }
+
+func TestImportFileBackupFailureStillChecksModels(t *testing.T) {
+	fakeCatalog(t, "openai/gpt-x")
+	withStdin(t, "", false)
+	e := newEnv(t)
+	// A relative backup dir makes every snapshot write fail.
+	t.Setenv("OC_PROFILES_BACKUP_DIR", "relative/backup")
+	file := exportFrom(t, `{"version": 2, "profiles": [{"name": "beta", "models": {"worker": {"model": "zai/glm"}}}]}`)
+	out, err := runCmd(t, "import", file, "--merge")
+	if err == nil || !strings.Contains(err.Error(), "BACKUP FAILED") {
+		t.Fatalf("err = %v\n%s", err, out)
+	}
+	if !strings.Contains(out, `model "zai/glm" is not available`) || !strings.Contains(out, "added: beta") {
+		t.Fatalf("model check skipped after backup failure:\n%s", out)
+	}
+	if s := storeProfiles(t, e); !strings.Contains(s, `"beta"`) {
+		t.Fatalf("import not committed: %s", s)
+	}
+}

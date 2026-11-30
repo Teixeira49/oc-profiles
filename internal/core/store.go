@@ -219,6 +219,12 @@ func resolveWriteTarget(path string) (string, error) {
 // file and symlinks such as a dotfiles-managed opencode.json are preserved.
 // The target's mode is kept; the directory is fsynced after the rename.
 func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
+	return writeFileAtomicMode(path, data, perm, false)
+}
+
+// writeFileAtomicMode is writeFileAtomic; with forcePerm the result always
+// has mode perm instead of keeping an existing target's mode.
+func writeFileAtomicMode(path string, data []byte, perm os.FileMode, forcePerm bool) error {
 	target, err := resolveWriteTarget(path)
 	if err != nil {
 		return err
@@ -227,7 +233,7 @@ func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	if info, err := os.Stat(target); err == nil {
+	if info, err := os.Stat(target); err == nil && !forcePerm {
 		perm = info.Mode().Perm()
 	}
 	tmp, err := os.CreateTemp(dir, "."+filepath.Base(target)+".tmp-*")
