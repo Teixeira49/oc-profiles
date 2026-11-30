@@ -307,21 +307,9 @@ func ParseStorePayload(p Paths, profilesRaw, templatesRaw []byte) (*Store, error
 	if err := json.Unmarshal(profilesRaw, &profiles); err != nil {
 		return nil, fmt.Errorf("profiles: %w", err)
 	}
-	seen := map[string]bool{}
-	for i := range profiles.Profiles {
-		name := profiles.Profiles[i].Name
-		if err := ValidateProfileName(name); err != nil {
-			return nil, err
-		}
-		if seen[name] {
-			return nil, fmt.Errorf("duplicate profile name %q", name)
-		}
-		seen[name] = true
-		if profiles.Profiles[i].Models == nil {
-			profiles.Profiles[i].Models = map[string]Assignment{}
-		}
+	if err := validateProfileSet(&profiles); err != nil {
+		return nil, err
 	}
-	profiles.Sort()
 	sources := ojson.NewObject()
 	if len(templatesRaw) > 0 && string(templatesRaw) != "null" {
 		doc, err := ojson.ParseObject(templatesRaw)
@@ -333,6 +321,27 @@ func ParseStorePayload(p Paths, profilesRaw, templatesRaw []byte) (*Store, error
 		}
 	}
 	return &Store{Paths: p, Profiles: profiles, Sources: sources}, nil
+}
+
+// validateProfileSet checks every profile name and their uniqueness, fills
+// nil model maps and sorts the profiles.
+func validateProfileSet(profiles *Profiles) error {
+	seen := map[string]bool{}
+	for i := range profiles.Profiles {
+		name := profiles.Profiles[i].Name
+		if err := ValidateProfileName(name); err != nil {
+			return err
+		}
+		if seen[name] {
+			return fmt.Errorf("duplicate profile name %q", name)
+		}
+		seen[name] = true
+		if profiles.Profiles[i].Models == nil {
+			profiles.Profiles[i].Models = map[string]Assignment{}
+		}
+	}
+	profiles.Sort()
+	return nil
 }
 
 // UniqueSuffix returns a timestamp suffix with nanoseconds, unique enough
@@ -371,10 +380,4 @@ func moveStoreAside(p Paths, label string) ([]string, error) {
 		moved = append(moved, aside)
 	}
 	return moved, nil
-}
-
-// RestoreProfilesFile atomically writes previously read profiles.json bytes
-// back (used to roll back a failed rename).
-func RestoreProfilesFile(p Paths, data []byte) error {
-	return writeFileAtomic(p.ProfilesFile(), data, 0o644)
 }

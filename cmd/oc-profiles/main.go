@@ -10,6 +10,8 @@ import (
 	"io"
 	"os"
 	"runtime/debug"
+	"slices"
+	"sort"
 	"strings"
 
 	"github.com/Teixeira49/oc-profiles/internal/backup"
@@ -23,6 +25,10 @@ Usage:
   oc-profiles [flags]            open the TUI
   oc-profiles import [--force [--allow-empty]]
                                  build the store from the profiles in opencode.json
+  oc-profiles import FILE [--merge [--on-conflict=overwrite|skip] | --replace [--yes]]
+                                 import profiles from an export file, then apply
+  oc-profiles export FILE [--force]
+                                 write the profiles to FILE (for another computer)
   oc-profiles migrate            convert a v1 (gentle-ai 3.7 SDD) store to ODD profiles
   oc-profiles apply [--dry-run]  re-apply the store to opencode.json
   oc-profiles rename OLD NEW [--no-apply]
@@ -42,6 +48,13 @@ Flags (any command):
   --backup-dir DIR     backup mirror dir     (env OC_PROFILES_BACKUP_DIR,
                        default ~/.local/share/oc-profiles/backup)
 `
+
+// Usage lines repeated in argument errors.
+const (
+	usageExport     = "oc-profiles export FILE [--force]"
+	usageImport     = "oc-profiles import [--force [--allow-empty]]"
+	usageImportFile = "oc-profiles import FILE [--merge [--on-conflict=overwrite|skip] | --replace [--yes]]"
+)
 
 // version is overridden at build time with -ldflags "-X main.version=...".
 // When unset (e.g. `go install ...@vX.Y.Z`), resolveVersion falls back to the
@@ -92,6 +105,9 @@ func run(args []string, stdout, stderr io.Writer) error {
 	dryRun := fs.Bool("dry-run", false, "")
 	noApply := fs.Bool("no-apply", false, "")
 	showVersion := fs.Bool("version", false, "")
+	merge := fs.Bool("merge", false, "")
+	replace := fs.Bool("replace", false, "")
+	onConflict := fs.String("on-conflict", "", "")
 	// Flags may appear before, between or after positional arguments.
 	var positional []string
 	for {
@@ -107,13 +123,23 @@ func run(args []string, stdout, stderr io.Writer) error {
 		positional = append(positional, fs.Arg(0))
 		args = fs.Args()[1:]
 	}
+	set := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
 	if *showVersion || cmd == "version" {
 		fmt.Fprintf(stdout, "oc-profiles %s\n", version)
 		return nil
 	}
-	wantArgs := map[string]int{"rename": 2, "backup": 1}[cmd]
-	if len(positional) != wantArgs {
+	// Accepted positional argument counts per command (default: none).
+	arity := map[string][]int{"rename": {2}, "backup": {1}, "export": {1}, "import": {0, 1}}[cmd]
+	if arity == nil {
+		arity = []int{0}
+	}
+	if !slices.Contains(arity, len(positional)) {
 		switch cmd {
+		case "export":
+			return fmt.Errorf("usage: %s", usageExport)
+		case "import":
+			return fmt.Errorf("usage: %s\n       %s", usageImport, usageImportFile)
 		case "rename":
 			return fmt.Errorf("usage: oc-profiles rename OLD NEW [--no-apply]")
 		case "backup":
@@ -124,15 +150,19 @@ func run(args []string, stdout, stderr io.Writer) error {
 
 	// Read-only commands never mutate the store: they only diagnose. Mutating
 	// commands auto-recover a missing/corrupt store from the backup mirror
-	// first (import and restore manage the store themselves; the TUI recovers
-	// on start).
-	readOnly := cmd == "list" || cmd == "help" || (cmd == "apply" && *dryRun) || (cmd == "backup" && positional[0] == "list")
+	// first (import from opencode.json and restore manage the store
+	// themselves; the TUI recovers on start). Export only reads the store.
+	importFile := cmd == "import" && len(positional) == 1
+	if err := checkFlags(cmd, importFile, set, *onConflict); err != nil {
+		return err
+	}
+	readOnly := cmd == "list" || cmd == "help" || cmd == "export" || (cmd == "apply" && *dryRun) || (cmd == "backup" && positional[0] == "list")
 	switch {
 	case readOnly:
 		if err := diagnoseStore(paths, cmd == "backup", stderr); err != nil {
 			return err
 		}
-	case cmd != "import" && cmd != "" && !(cmd == "backup" && positional[0] == "restore"):
+	case (cmd != "import" || importFile) && cmd != "" && !(cmd == "backup" && positional[0] == "restore"):
 		if err := recoverStore(paths, stdout, stderr); err != nil {
 			return err
 		}
@@ -151,7 +181,13 @@ func run(args []string, stdout, stderr io.Writer) error {
 			return cmdBackupRestore(paths, *seq, *yes, stdout)
 		}
 		return fmt.Errorf("unknown backup command %q (use list or restore)", positional[0])
+	case "export":
+		return cmdExport(paths, positional[0], *force, stdout)
 	case "import":
+		if importFile {
+			opts := importFileOptions{merge: *merge, replace: *replace, onConflict: *onConflict, yes: *yes}
+			return cmdImportFile(paths, positional[0], opts, stdout, stderr)
+		}
 		return cmdImport(paths, core.ImportOptions{Force: *force, AllowEmpty: *allowEmpty}, stdout)
 	case "migrate":
 		return cmdMigrate(paths, stdout)
@@ -238,28 +274,30 @@ func cmdRename(paths core.Paths, oldName, newName string, noApply bool, out io.W
 		}
 		return err
 	}
-	previous, _, err := core.ReadStoreFiles(paths)
-	if err != nil {
-		return err
-	}
-	if err := s.SaveProfiles(); err != nil {
-		return err
-	}
-	fmt.Fprintf(out, "Renamed profile %q to %q in %s\n", oldName, newName, paths.ProfilesFile())
 	if noApply {
+		if err := s.SaveProfiles(); err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "Renamed profile %q to %q in %s\n", oldName, newName, paths.ProfilesFile())
 		fmt.Fprintln(out, "Skipped apply (--no-apply); run `oc-profiles apply` to update opencode.json.")
 		return snapshot(paths, out)
 	}
-	// A rename always changes agent keys, so apply writes opencode.json and
-	// the backup snapshot itself.
-	if err := cmdApply(paths, false, out); err != nil {
-		// Keep the store and opencode.json consistent: undo the rename.
-		if rbErr := core.RestoreProfilesFile(paths, previous); rbErr != nil {
-			return fmt.Errorf("apply failed (%v) and rolling back the rename also failed: %w", err, rbErr)
+	// Save and apply as one transaction: if apply fails, the store and
+	// opencode.json are both restored.
+	res, err := core.RunTransaction(paths, func() (*core.Store, error) { return s, s.SaveProfiles() })
+	if err != nil {
+		var rb *core.RolledBackError
+		if errors.As(err, &rb) {
+			note := ""
+			if n := rb.IrreversibleNote(); n != "" {
+				note = "; " + n
+			}
+			return fmt.Errorf("apply failed, rename rolled back (profile is still %q%s): %w", oldName, note, rb.Err)
 		}
-		return fmt.Errorf("apply failed, rename rolled back (profile is still %q): %w", oldName, err)
+		return err
 	}
-	return nil
+	fmt.Fprintf(out, "Renamed profile %q to %q in %s\n", oldName, newName, paths.ProfilesFile())
+	return reportApply(paths, res, out)
 }
 
 func cmdApply(paths core.Paths, dryRun bool, out io.Writer) error {
@@ -268,17 +306,14 @@ func cmdApply(paths core.Paths, dryRun bool, out io.Writer) error {
 		return err
 	}
 	var res core.ApplyResult
-	if dryRun {
-		res, err = s.Plan()
-	} else {
-		res, err = s.Apply()
+	if !dryRun {
+		if res, err = s.Apply(); err != nil {
+			return err
+		}
+		return reportApply(paths, res, out)
 	}
-	if err != nil {
+	if res, err = s.Plan(); err != nil {
 		return err
-	}
-	verb := "Applied"
-	if dryRun {
-		verb = "Would apply"
 	}
 	for _, w := range res.Warnings {
 		fmt.Fprintf(out, "  ! %s\n", w)
@@ -287,11 +322,63 @@ func cmdApply(paths core.Paths, dryRun bool, out io.Writer) error {
 		fmt.Fprintln(out, "opencode.json is already in sync; nothing to do.")
 		return nil
 	}
-	printApply(out, verb, paths, res)
-	if dryRun {
+	printApply(out, "Would apply", paths, res)
+	return nil
+}
+
+// reportApply prints a completed apply and writes the backup snapshot when
+// anything changed.
+func reportApply(paths core.Paths, res core.ApplyResult, out io.Writer) error {
+	for _, w := range res.Warnings {
+		fmt.Fprintf(out, "  ! %s\n", w)
+	}
+	if res.InSync() {
+		fmt.Fprintln(out, "opencode.json is already in sync; nothing to do.")
 		return nil
 	}
+	printApply(out, "Applied", paths, res)
 	return snapshot(paths, out)
+}
+
+// Flags that only `import FILE` accepts, and the flags every command accepts.
+var (
+	importFileOnlyFlags = []string{"merge", "replace", "on-conflict"}
+	globalFlags         = []string{"opencode-dir", "store-dir", "variants", "backup-dir", "version"}
+)
+
+// checkFlags rejects flags that make no sense for the command: `import FILE`
+// accepts only its own flags, and its flags are refused elsewhere.
+func checkFlags(cmd string, importFile bool, set map[string]bool, onConflict string) error {
+	names := make([]string, 0, len(set))
+	for n := range set {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	if !importFile {
+		for _, n := range names {
+			if slices.Contains(importFileOnlyFlags, n) {
+				return fmt.Errorf("--%s is only valid with `oc-profiles import FILE`", n)
+			}
+		}
+		return nil
+	}
+	allowed := append(append([]string{"yes"}, importFileOnlyFlags...), globalFlags...)
+	for _, n := range names {
+		if !slices.Contains(allowed, n) {
+			return fmt.Errorf("--%s cannot be used with `import FILE` (usage: %s)", n, usageImportFile)
+		}
+	}
+	switch {
+	case set["on-conflict"] && onConflict != "overwrite" && onConflict != "skip":
+		return fmt.Errorf("invalid --on-conflict %q (use overwrite or skip)", onConflict)
+	case set["merge"] && set["replace"]:
+		return errors.New("--merge and --replace are mutually exclusive")
+	case set["on-conflict"] && set["replace"]:
+		return errors.New("--on-conflict only applies to --merge (replace overwrites every same-name profile)")
+	case set["yes"] && !set["replace"]:
+		return errors.New("--yes only applies to --replace (it confirms removing local profiles)")
+	}
+	return nil
 }
 
 func printApply(out io.Writer, verb string, paths core.Paths, res core.ApplyResult) {
@@ -300,6 +387,11 @@ func printApply(out io.Writer, verb string, paths core.Paths, res core.ApplyResu
 	if n := res.MissingCount(); n > 0 && len(res.Removed) == 0 {
 		fmt.Fprintf(out, "Restored %d missing profile agents.\n", n)
 	}
+	printApplyChanges(out, verb, paths, res)
+}
+
+// printApplyChanges lists what apply changed in opencode.json.
+func printApplyChanges(out io.Writer, verb string, paths core.Paths, res core.ApplyResult) {
 	fmt.Fprintf(out, "%s to %s\n", verb, paths.OpencodeJSON())
 	printList(out, "added", res.Added)
 	printList(out, "updated", res.Updated)

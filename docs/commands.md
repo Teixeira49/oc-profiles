@@ -25,8 +25,12 @@ The example outputs below come from real runs against temporary directories
 
 A flag beats its environment variable, which beats the default.
 
-Command-specific flags: `--force`, `--allow-empty` (import), `--dry-run`
-(apply), `--no-apply` (rename), `--seq N`, `--yes` (backup restore).
+Command-specific flags: `--force`, `--allow-empty` (import), `--merge`,
+`--replace`, `--on-conflict`, `--yes` (import FILE), `--force` (export),
+`--dry-run` (apply), `--no-apply` (rename), `--seq N`, `--yes` (backup
+restore). Commands ignore flags they don't use, except that `import FILE`
+refuses any flag outside its own, and `--merge`, `--replace` and
+`--on-conflict` are refused on every other command.
 
 ## Exit codes
 
@@ -37,15 +41,16 @@ Command-specific flags: `--force`, `--allow-empty` (import), `--dry-run`
 
 ## Store recovery before commands
 
-- **Mutating commands** (`migrate`, `apply`, `sync`, `rename`, `backup restore`
-  via its sync) first restore a missing or corrupt store from the newest valid
+- **Mutating commands** (`migrate`, `apply`, `sync`, `rename`, `import FILE`,
+  `backup restore` via its sync) first restore a missing or corrupt store from the newest valid
   backup snapshot and print `Recovered the store from backup snapshot #N (...); reason: ...`.
-- **Read-only commands** (`list`, `apply --dry-run`, `backup list`) never
+- **Read-only commands** (`list`, `export`, `apply --dry-run`, `backup list`) never
   change anything. With a broken store they report
   `store is missing; run \`oc-profiles sync\` to restore it from backup snapshot #N (...)`
   (or `store is corrupt: ...`). `backup list` prints it as a warning and still
   lists the snapshots.
-- `import` and `backup restore` manage the store themselves and skip this step.
+- `import` (without FILE) and `backup restore` manage the store themselves
+  and skip this step.
 
 See [architecture.md](architecture.md#backup-mirror-and-recovery) for the
 precedence rules.
@@ -88,6 +93,180 @@ Previous store file kept as /tmp/demo/store/templates.json.replaced-20261118T170
 Imported 1 profiles into /tmp/demo/store
   • work-2
 Backup snapshot #4 (2026-11-18T17:00:50Z, unchanged)
+```
+
+## `export`
+
+```
+oc-profiles export FILE [--force]
+```
+
+Writes every profile's model assignments to FILE so they can be imported on
+another computer. Read-only on the store. FILE is written atomically with mode
+`0600`. An existing FILE is refused unless `--force`; a directory or other
+non-regular file is always refused, and so is a store with no profiles.
+
+The file holds only the profiles: `templates.json` (this machine's gentle-ai
+agents) and the transient `sddCleanup` flag are not exported. Format:
+
+| Field | Meaning |
+| --- | --- |
+| `format` | Always `oc-profiles-export` |
+| `schema` | Export format version (`1`) |
+| `createdAt` | UTC timestamp (RFC 3339) |
+| `ocProfilesVersion` | Version of the writing binary |
+| `sha256` | Hash of the compact JSON of `payload` (same scheme as backup snapshots). An integrity check against corruption and accidental edits, not proof of who wrote the file. |
+| `payload` | `{"profiles": <profiles.json, schema v2>}` |
+
+| Flag | Effect |
+| --- | --- |
+| `--force` | Overwrite an existing FILE. |
+
+```
+$ oc-profiles export profiles.json
+Exported 1 profile to profiles.json
+  • work
+
+$ oc-profiles export profiles.json
+oc-profiles: profiles.json: file already exists (use --force to overwrite)
+```
+
+## `import FILE`
+
+```
+oc-profiles import FILE [--merge [--on-conflict=overwrite|skip] | --replace [--yes]]
+```
+
+Imports the profiles from a file written by `export`, then applies them and
+writes a backup snapshot. Nothing changes if any check fails.
+
+**Validation.** FILE must be a regular file of at most 1 MiB with the
+`oc-profiles-export` format marker, a supported schema, a matching checksum
+and no unknown fields. It must hold 1 to 100 profiles with valid, unique names
+(at most 64 characters), known role IDs only, and models shaped
+`provider/model` using only `A-Z a-z 0-9 . _ : / @ + -` (variants use the same
+characters), at most 200 characters each; a variant needs a model.
+
+**Combining with local profiles.**
+
+- **No local profiles:** imported directly. With no store, one is created and
+  `templates.json` is filled from `opencode.json`'s gentle-ai agents, as
+  `import` does. Profile agents already in `opencode.json`
+  (`odd-orchestrator-<name>`) count as local profiles, so they are never
+  dropped silently.
+- **Merge or Replace** is asked only when there is something to import (a new
+  or different profile) and the two would give different results (a
+  different same-name profile, or a local profile the file doesn't have).
+  Importing profiles that are all already identical prints
+  `Nothing to import: ...` and writes nothing.
+  - **Merge** adds profiles with new names. Same-name profiles with identical
+    models are reported as unchanged; for each one that differs, a role table
+    (`*` marks differing rows) is shown and you choose **Overwrite** or
+    **Skip**.
+  - **Replace** makes the imported profiles the whole set. It lists the local
+    profiles it removes and asks `Continue? [y/N]` (default No).
+- Whenever profiles are overwritten or removed, the previous `profiles.json`
+  is kept as `profiles.json.replaced-<time>`.
+- After the backup snapshot, imported models that this machine's
+  `opencode models` doesn't list are reported as warnings
+  (`! model "..." is not available ...`); the import still happens. If the
+  model list can't be loaded (10 s limit) or is empty, one
+  `model check skipped: ...` warning is printed instead.
+
+**Safety.**
+
+- The local profiles are re-read just before writing; if they changed since
+  the questions were asked, the import stops with `the store changed during
+  import; run it again` and writes nothing.
+- If apply fails, even after it has written `opencode.json`, the store files
+  and `opencode.json` are restored (`apply failed, import rolled back (nothing
+  changed): ...`); a store created by the import is removed again. If
+  restoring `opencode.json` itself fails, the error names the
+  `opencode.json.bak-oc-profiles-*` file to restore it from, and a
+  `profiles.json.replaced-*` copy made by the import is kept and named.
+- Exception: while a post-migration SDD cleanup is pending, apply may already
+  have deleted retired SDD prompt/skill files and the legacy snapshot when it
+  fails. Those deletions are not reversible; the error says so and lists the
+  files instead of "nothing changed".
+- oc-profiles takes no lock. Another oc-profiles (or the TUI) writing the
+  store during an import can race with it; the re-read check above and
+  apply's `opencode.json changed during apply; re-run` guard catch most cases,
+  and the `opencode.json` backups and backup snapshots are always kept.
+
+**Prompts and flags.** Prompts are written to stderr and shown only when stdin
+is a terminal. Otherwise a needed decision must come from a flag, or the
+command fails naming it. Flags skip the matching prompt on a terminal too.
+Any other command flag (`--force`, `--dry-run`, `--seq`, ...) is refused, and
+these flags are refused on every other command.
+
+| Flag | Effect |
+| --- | --- |
+| `--merge` | Merge without asking. |
+| `--replace` | Replace without asking which mode. Mutually exclusive with `--merge`. |
+| `--on-conflict=overwrite\|skip` | Resolve every differing same-name profile when merging. Implies `--merge` (no Merge/Replace question). Not allowed with `--replace`; an empty or other value is refused. |
+| `--yes` | With `--replace`: confirm removing the local profiles the file doesn't have. Required without a terminal when any would be removed. |
+
+```
+$ oc-profiles import profiles.json        # new computer, no store
+Import file profiles.json: 1 profile (exported 2026-11-30T18:10:55Z by oc-profiles 0.1.0)
+Created the store in /tmp/demo/store
+Merged profiles from profiles.json: 1 added, 0 overwritten, 0 skipped, 0 unchanged
+  added: work
+Applied to /tmp/demo/oc/opencode.json
+  added: odd-orchestrator-work
+  added: odd-explore-work
+  added: odd-worker-work
+  added: odd-verify-work
+opencode.json backup: /tmp/demo/oc/opencode.json.bak-oc-profiles-20261130141055
+Backup snapshot #1 (2026-11-30T18:10:56Z, new)
+Checking models…
+  ! model "openai/gpt-y" is not available in this OpenCode (`opencode models`); its agents will fail until it is
+
+$ oc-profiles import profiles.json        # on a terminal, with local profiles
+Import file profiles.json: 2 profiles (exported 2026-11-30T17:09:11Z by oc-profiles 0.1.0)
+This computer already has 1 profile: alpha
+Merge (add new, decide on conflicts) or Replace (imported set becomes the whole set)? [m/r]: m
+
+Profile "alpha" exists with different models (* = differs):
+    role          local         imported
+  * Orchestrator  openai/gpt-y  zai/glm
+    Explore       (default)     (default)
+    Worker        (default)     (default)
+    Verify        (default)     (default)
+  * Judge A       (global)      openai/gpt-x [high]
+    Judge B       (global)      (global)
+    Fix Agent     (global)      (global)
+Overwrite local "alpha" with the imported one, or Skip? [o/s]: o
+Previous store file kept as /tmp/demo/store/profiles.json.replaced-<time>
+Merged profiles from profiles.json: 1 added, 1 overwritten, 0 skipped, 0 unchanged
+  added: beta
+  overwritten: alpha
+Applied to /tmp/demo/oc/opencode.json
+  ...
+Backup snapshot #2 (2026-11-30T17:09:11Z, new)
+
+$ oc-profiles import profiles.json < /dev/null
+oc-profiles: this computer already has 2 profiles; pass --merge or --replace (stdin is not a terminal)
+
+$ oc-profiles import profiles.json --merge < /dev/null
+oc-profiles: profiles work differ from the local ones; pass --on-conflict=overwrite or --on-conflict=skip (stdin is not a terminal)
+
+$ oc-profiles import profiles.json --merge --on-conflict=skip
+Nothing to import: 0 added, 0 overwritten, 1 skipped, 0 unchanged.
+
+$ oc-profiles import profiles.json --replace < /dev/null
+oc-profiles: replace would remove 1 local profile (home); pass --yes to confirm
+
+$ oc-profiles import profiles.json --replace --yes
+Previous store file kept as /tmp/demo/store/profiles.json.replaced-20261130T181056.320928000Z
+Replaced profiles from profiles.json: 0 added, 1 overwritten, 0 skipped, 0 unchanged, 1 removed
+  overwritten: work
+  removed: home
+Applied to /tmp/demo/oc/opencode.json
+  updated: odd-orchestrator-work
+  removed: odd-explore-home
+  ...
+Backup snapshot #4 (2026-11-30T18:10:56Z, new)
 ```
 
 ## `migrate`
@@ -176,7 +355,10 @@ oc-profiles rename OLD NEW [--no-apply]
 Renames a profile and keeps every model assignment, judges and fix agent
 included. NEW must be a valid, unused slug. Then applies: the `-OLD` agents are
 removed and the `-NEW` ones generated. If that apply fails, the rename is
-rolled back (`apply failed, rename rolled back (profile is still "OLD"): ...`).
+rolled back, including `opencode.json` if apply had already written it
+(`apply failed, rename rolled back (profile is still "OLD"): ...`). A pending
+SDD cleanup's file deletions are the exception (reported in the error). No
+lock is taken: see the note on concurrent writers under `import FILE`.
 
 | Flag | Effect |
 | --- | --- |

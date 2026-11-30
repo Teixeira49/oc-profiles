@@ -202,7 +202,7 @@ func Recover(p core.Paths) (RecoveryReport, error) {
 	if err != nil {
 		return rep, err
 	}
-	if sum, _ := checksum(payload); sum == curInfo.SHA256 {
+	if sum, _ := core.PayloadChecksum(payload); sum == curInfo.SHA256 {
 		_ = setLastSeq(p, curInfo.Seq) // same content, just catch up
 		return rep, nil
 	}

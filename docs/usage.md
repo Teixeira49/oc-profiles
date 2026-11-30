@@ -21,13 +21,13 @@ On start, the TUI:
 
 ### Profile list ("ODD Profiles")
 
-Lists every profile with its orchestrator model, then "Create new profile"
-and "Quit".
+Lists every profile with its orchestrator model, then "Create new profile",
+"Export profiles", "Import profiles" and "Quit".
 
 | Key | Action |
 | --- | --- |
 | `j` / `k` (or arrows) | Move |
-| `enter` | Edit the selected profile; on "Create new profile" create one; on "Quit" quit |
+| `enter` | Edit the selected profile; on the other entries, run them |
 | `e` | Edit the selected profile |
 | `n` | Create a new profile |
 | `r` | Rename the selected profile |
@@ -35,6 +35,8 @@ and "Quit".
 | `a` | Apply the store to `opencode.json` |
 | `s` | Sync: recover the store if needed, apply, write a backup snapshot |
 | `b` | Open the Backups screen |
+| `x` | Export profiles to a file |
+| `i` | Import profiles from a file |
 | `esc` / `q` | Quit |
 
 A banner above the list tells you when `opencode.json` needs an apply:
@@ -99,6 +101,36 @@ the apply fails, the rename is rolled back.
 "Replace the store with snapshot #N ...?"; "Restore & Sync" replaces the store
 (the old files are kept as `*.replaced-<time>`) and syncs. `esc`/`q` go back.
 
+### Export and import
+
+Both start with a file path input prefilled with `~/oc-profiles-export.json`
+(`~` is expanded). `enter` continues, `esc` goes back without changes.
+
+- **Export** writes the file. If it already exists, "Overwrite" or "Cancel"
+  (the default) is asked first.
+- **Import** validates the file (errors are shown under the input) against
+  the profiles on disk right now.
+  - When the import only adds profiles, or merging and replacing would give
+    the same result, it is applied right away. When every profile in the
+    file already exists unchanged, it shows "Nothing to import".
+  - Otherwise it shows how many profiles are new, identical and different,
+    and asks **Merge**, **Replace** or **Cancel**.
+  - **Merge** asks once per different same-name profile, showing a table with
+    one row per role (Local and Imported; `≠` marks differing rows), with
+    "Overwrite with imported" or "Skip (keep local)" (the default).
+  - **Replace** opens a confirmation listing the local profiles it removes and
+    the ones it overwrites; "Cancel" is the default.
+  - `esc` on a conflict or on the Replace confirmation returns to the
+    Merge/Replace choice; `esc` there returns to the path input.
+  - The result is saved, applied and backed up; the status line shows the
+    added / overwritten / skipped / unchanged counts. Imported models that
+    this machine's OpenCode doesn't list, apply warnings, and "model check
+    skipped" (model list still loading, failed or empty) appear as warnings.
+    If apply fails, everything is rolled back and the error is shown.
+
+The no-store **Import** screen also offers "Import from file" for setting up a
+new computer.
+
 ## Workflows
 
 ### First run
@@ -153,6 +185,18 @@ oc-profiles sync
 This regenerates any profile agents gentle-ai removed and refreshes every
 profile from gentle-ai's updated ODD agents. Opening the TUI does the
 regeneration automatically.
+
+### Moving profiles to another computer
+
+```sh
+oc-profiles export ~/oc-profiles-export.json     # on the old computer
+oc-profiles import ~/oc-profiles-export.json     # on the new one (after gentle-ai is set up)
+```
+
+or "Export profiles" / "Import from file" in the TUI. Only model assignments
+travel; the new computer's own gentle-ai agents are used as templates. In
+scripts, pass `--merge` with `--on-conflict=overwrite|skip`, or `--replace`
+with `--yes` when local profiles would be removed.
 
 ### Restoring from a backup
 

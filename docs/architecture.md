@@ -48,15 +48,15 @@ flowchart LR
 
 | Package | Responsibility |
 | --- | --- |
-| `cmd/oc-profiles` | CLI entry point: flag parsing (flags anywhere), command dispatch, read-only diagnosis vs. auto-recovery, output formatting, rename rollback, version stamping (`main.version`). |
-| `internal/core` | The domain. `roles.go` (roles, naming, name rules, token rewrite), `model.go` (profiles, assignments, rename), `render.go` (generate an agent from a source, validation gate), `apply.go` (reconcile `opencode.json`), `importer.go` (import, `opencode.json` reading), `migrate.go` + `legacy.go` (v1 → v2 and the SDD cleanup), `store.go` (store I/O, symlink-safe atomic writes), `paths.go` (locations, env overrides). |
+| `cmd/oc-profiles` | CLI entry point: flag parsing (flags anywhere, per-command checks for `import FILE`), command dispatch, `transfer.go` (export / import FILE prompts and output), read-only diagnosis vs. auto-recovery, output formatting, rename rollback, version stamping (`main.version`). |
+| `internal/core` | The domain. `roles.go` (roles, naming, name rules, token rewrite), `model.go` (profiles, assignments, rename), `render.go` (generate an agent from a source, validation gate), `apply.go` (reconcile `opencode.json`), `importer.go` (import, `opencode.json` reading), `bundle.go` (export file format, validation of untrusted export files, the shared payload checksum), `importplan.go` (import-from-file plan, merge/replace resolution, commit), `txn.go` (save + apply transaction that restores the store and `opencode.json` when apply fails, used by import and rename), `migrate.go` + `legacy.go` (v1 → v2 and the SDD cleanup), `store.go` (store I/O, symlink-safe atomic writes), `paths.go` (locations, env overrides). |
 | `internal/ojson` | Order-preserving JSON. Parses objects keeping key order and numbers as `json.Number`, and re-encodes with 2-space indent, optionally HTML-escaped, so untouched parts of `opencode.json` stay byte-identical. |
-| `internal/backup` | The mirror: snapshot documents, checksum, history rotation, `Recover`, `Diagnose`, `RestoreSeq`, `Sync`. Depends on `core`. |
-| `internal/catalog` | Model discovery: runs `opencode models`, groups by provider (newest first), loads gentle-ai's `model-variants.json` effort cache. |
-| `internal/tui` | Bubble Tea UI: `model.go` (state machine and keys), `view.go` (screens), `picker.go` (provider → model → effort picker), `styles.go` (gentle-ai 3.7 Rose Pine styles). |
+| `internal/backup` | The mirror: snapshot documents (checksummed with `core.PayloadChecksum`), history rotation, `Recover`, `Diagnose`, `RestoreSeq`, `Sync`. Depends on `core`. |
+| `internal/catalog` | Model discovery: runs `opencode models`, groups by provider (newest first), loads gentle-ai's `model-variants.json` effort cache; `Has`/`Missing` tell which `provider/model` strings the catalog lacks. |
+| `internal/tui` | Bubble Tea UI: `model.go` (state machine and keys), `view.go` (screens), `transfer.go` (export/import screens), `picker.go` (provider → model → effort picker), `styles.go` (gentle-ai 3.7 Rose Pine styles). |
 
 Dependencies point one way: `cmd` and `tui` → `backup` → `core` → `ojson`;
-`tui` → `catalog`.
+`cmd` and `tui` → `catalog`.
 
 ## Data model
 
@@ -160,6 +160,14 @@ Apply overwrites or deletes an agent only if its description contains
 `jd-judge-*-P` agents that equal the v1 snapshot also count as owned.
 
 ### Writes
+
+oc-profiles takes no lock. Concurrent writers (two oc-profiles processes, the
+TUI and the CLI, or an editor) can race during an import or rename. Apply's
+concurrency guard refuses to replace an `opencode.json` that changed since it
+was read, `import FILE` re-reads the store before writing, and failed applies
+are rolled back (except an in-progress SDD file cleanup, which is reported);
+the `opencode.json.bak-oc-profiles-*` files and backup snapshots are always
+kept, so nothing is lost even when a race slips through.
 
 `opencode.json` and the store files are written with a temp file in the
 target's directory, fsync, rename and directory fsync. Symlinks are resolved

@@ -31,6 +31,11 @@ const (
 	screenRenameConfirm
 	screenBackups
 	screenRestoreConfirm
+	screenPath
+	screenExportConfirm
+	screenImportMode
+	screenImportConflict
+	screenReplaceConfirm
 )
 
 // CatalogLoader discovers models; injectable for tests.
@@ -72,6 +77,8 @@ type Model struct {
 
 	backups     []backup.Info
 	restoreInfo backup.Info
+
+	transfer transferState
 }
 
 // New builds the root model. When the store is missing the import screen is
@@ -232,6 +239,16 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.updateBackups(key)
 		case screenRestoreConfirm:
 			return m.updateRestoreConfirm(key)
+		case screenPath:
+			return m.updatePath(msg)
+		case screenExportConfirm:
+			return m.updateExportConfirm(key)
+		case screenImportMode:
+			return m.updateImportMode(key)
+		case screenImportConflict:
+			return m.updateImportConflict(key)
+		case screenReplaceConfirm:
+			return m.updateReplaceConfirm(key)
 		}
 	}
 	return m, nil
@@ -253,14 +270,26 @@ func navigate(key string, cursor, count int) int {
 
 // --- import ---------------------------------------------------------------
 
+// Options of the no-store import screen.
+const (
+	importFromOpencode = iota
+	importFromFile
+	importQuit
+	importCount
+)
+
 func (m Model) updateImport(key string) (tea.Model, tea.Cmd) {
 	switch key {
 	case "up", "k", "down", "j":
-		m.cursor = navigate(key, m.cursor, 2)
+		m.cursor = navigate(key, m.cursor, importCount)
 	case "esc", "q":
 		return m, tea.Quit
 	case "enter":
-		if m.cursor == 1 {
+		switch m.cursor {
+		case importFromFile:
+			m.startPath(pathImport)
+			return m, nil
+		case importQuit:
 			return m, tea.Quit
 		}
 		s, res, err := core.Import(m.paths, core.ImportOptions{})
@@ -319,8 +348,17 @@ func (m Model) updateMigrate(key string) (tea.Model, tea.Cmd) {
 
 func (m Model) profileCount() int { return len(m.store.Profiles.Profiles) }
 
+// List options after the profiles.
+const (
+	listCreate = iota
+	listExport
+	listImport
+	listQuit
+	listExtras
+)
+
 func (m Model) updateList(key string) (tea.Model, tea.Cmd) {
-	count := m.profileCount() + 2
+	count := m.profileCount() + listExtras
 	switch key {
 	case "up", "k", "down", "j":
 		m.cursor = navigate(key, m.cursor, count)
@@ -336,6 +374,10 @@ func (m Model) updateList(key string) (tea.Model, tea.Cmd) {
 		m.runApply()
 	case "s":
 		m.runSync()
+	case "x":
+		m.startPath(pathExport)
+	case "i":
+		m.startPath(pathImport)
 	case "b":
 		m.backups = backup.List(m.paths.BackupDir)
 		m.status, m.errMsg = "", ""
@@ -360,8 +402,12 @@ func (m Model) updateList(key string) (tea.Model, tea.Cmd) {
 		switch {
 		case m.cursor < m.profileCount():
 			m.startEdit(m.store.Profiles.Profiles[m.cursor])
-		case m.cursor == m.profileCount():
+		case m.cursor == m.profileCount()+listCreate:
 			m.startCreate()
+		case m.cursor == m.profileCount()+listExport:
+			m.startPath(pathExport)
+		case m.cursor == m.profileCount()+listImport:
+			m.startPath(pathImport)
 		default:
 			return m, tea.Quit
 		}
@@ -480,38 +526,49 @@ func (m Model) updateName(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 // editName applies a key press to the profile-name text input.
 func (m *Model) editName(msg tea.KeyMsg) {
+	if editText(&m.nameInput, &m.namePos, msg, true) {
+		m.nameErr = ""
+	}
+}
+
+// editText applies a key press to a single-line text input. lower folds
+// typed characters to lowercase. It reports whether text was typed.
+func editText(input *[]rune, pos *int, msg tea.KeyMsg, lower bool) bool {
 	switch msg.String() {
 	case "backspace":
-		if m.namePos > 0 {
-			m.nameInput = append(m.nameInput[:m.namePos-1], m.nameInput[m.namePos:]...)
-			m.namePos--
+		if *pos > 0 {
+			*input = append((*input)[:*pos-1], (*input)[*pos:]...)
+			*pos--
 		}
 	case "delete":
-		if m.namePos < len(m.nameInput) {
-			m.nameInput = append(m.nameInput[:m.namePos], m.nameInput[m.namePos+1:]...)
+		if *pos < len(*input) {
+			*input = append((*input)[:*pos], (*input)[*pos+1:]...)
 		}
 	case "left":
-		if m.namePos > 0 {
-			m.namePos--
+		if *pos > 0 {
+			*pos--
 		}
 	case "right":
-		if m.namePos < len(m.nameInput) {
-			m.namePos++
+		if *pos < len(*input) {
+			*pos++
 		}
 	case "home", "ctrl+a":
-		m.namePos = 0
+		*pos = 0
 	case "end", "ctrl+e":
-		m.namePos = len(m.nameInput)
+		*pos = len(*input)
 	default:
 		if msg.Type == tea.KeyRunes || msg.Type == tea.KeySpace {
 			for _, r := range msg.Runes {
-				r = []rune(strings.ToLower(string(r)))[0]
-				m.nameInput = append(m.nameInput[:m.namePos], append([]rune{r}, m.nameInput[m.namePos:]...)...)
-				m.namePos++
+				if lower {
+					r = []rune(strings.ToLower(string(r)))[0]
+				}
+				*input = append((*input)[:*pos], append([]rune{r}, (*input)[*pos:]...)...)
+				*pos++
 			}
-			m.nameErr = ""
+			return true
 		}
 	}
+	return false
 }
 
 // --- backups --------------------------------------------------------------
@@ -605,23 +662,7 @@ func (m Model) updateRenameConfirm(key string) (tea.Model, tea.Cmd) {
 		m.screen = screenRename
 	case "enter":
 		if m.cursor == 0 {
-			previous, _, readErr := core.ReadStoreFiles(m.paths)
-			if err := m.store.Profiles.Rename(m.renameFrom, m.renameTo); err != nil {
-				m.errMsg = err.Error()
-			} else if readErr != nil {
-				m.errMsg = "Could not read the store: " + readErr.Error()
-				m.reloadStore()
-			} else if err := m.saveAndApply(fmt.Sprintf("Profile %q renamed to %q.", m.renameFrom, m.renameTo)); err != nil {
-				// Apply failed: undo the rename so store and opencode.json agree.
-				if rbErr := core.RestoreProfilesFile(m.paths, previous); rbErr != nil {
-					m.errMsg = fmt.Sprintf("Apply failed (%v) and rolling back the rename failed: %v", err, rbErr)
-				} else {
-					m.errMsg = fmt.Sprintf("Apply failed, rename rolled back: %v", err)
-				}
-				m.reloadStore()
-				m.renameTo = m.renameFrom
-				m.refreshPlan()
-			}
+			m.rename(m.renameFrom, m.renameTo)
 		}
 		m.screen = screenList
 		m.cursor = max(0, m.store.Profiles.Find(m.renameTo))
@@ -768,10 +809,19 @@ func (m *Model) saveAndApply(okMsg string) error {
 	return nil
 }
 
+// reloadStore re-reads the store from disk; a failure is reported in errMsg
+// and the in-memory store is kept.
 func (m *Model) reloadStore() {
-	if s, err := core.LoadStore(m.paths); err == nil {
-		m.store = s
+	s, err := core.LoadStore(m.paths)
+	if err != nil {
+		msg := "Could not reload the store: " + err.Error()
+		if m.errMsg != "" {
+			msg = m.errMsg + " " + msg
+		}
+		m.errMsg = msg
+		return
 	}
+	m.store = s
 }
 
 func (m Model) updateDelete(key string) (tea.Model, tea.Cmd) {

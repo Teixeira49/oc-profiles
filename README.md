@@ -72,6 +72,8 @@ Upgrading from gentle-ai 3.7 SDD profiles: run `oc-profiles migrate`, then
 | --- | --- |
 | `oc-profiles` | Open the TUI |
 | `oc-profiles import [--force [--allow-empty]]` | Build the store from the profiles in `opencode.json` |
+| `oc-profiles export FILE [--force]` | Write the profiles to a file for another computer |
+| `oc-profiles import FILE [--merge [--on-conflict=overwrite\|skip] \| --replace [--yes]]` | Import profiles from an export file, then apply |
 | `oc-profiles migrate` | Convert a v1 (gentle-ai 3.7 SDD) store to ODD profiles |
 | `oc-profiles apply [--dry-run]` | Re-apply the store to `opencode.json` |
 | `oc-profiles sync` | Recover the store if needed, re-apply, write a backup snapshot |
