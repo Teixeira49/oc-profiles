@@ -57,14 +57,16 @@ func TestParseExportRejectsTamperingAndBadDocuments(t *testing.T) {
 		t.Fatal(err)
 	}
 	cases := map[string]struct{ data, want string }{
-		"tampered":      {strings.Replace(string(good), "anthropic/opus", "anthropic/opuz", 1), "checksum mismatch"},
-		"format":        {strings.Replace(string(good), ExportFormat, "something-else", 1), "not an oc-profiles export file"},
-		"newer schema":  {strings.Replace(string(good), `"schema": 1`, `"schema": 2`, 1), "newer oc-profiles"},
-		"store file":    {`{"version": 2, "profiles": []}`, "not an oc-profiles export file"},
-		"garbage":       {"not json", "not an oc-profiles export file"},
-		"unknown field": {strings.Replace(string(good), `"schema": 1`, `"schema": 1, "extra": true`, 1), "unknown field"},
-		"trailing data": {string(good) + "{}", "unexpected data"},
-		"too large":     {`{"format": "oc-profiles-export", "pad": "` + strings.Repeat("x", MaxExportBytes) + `"}`, "larger than"},
+		"tampered":         {strings.Replace(string(good), "anthropic/opus", "anthropic/opuz", 1), "checksum mismatch"},
+		"format":           {strings.Replace(string(good), ExportFormat, "something-else", 1), "not an oc-profiles export file"},
+		"newer schema":     {strings.Replace(string(good), `"schema": 1`, `"schema": 2`, 1), "newer oc-profiles"},
+		"store file":       {`{"version": 2, "profiles": []}`, "not an oc-profiles export file"},
+		"garbage":          {"not json", "not an oc-profiles export file"},
+		"unknown field":    {strings.Replace(string(good), `"schema": 1`, `"schema": 1, "extra": true`, 1), "unknown field"},
+		"trailing data":    {string(good) + "{}", "unexpected data"},
+		"trailing brace":   {string(good) + "}", "unexpected data"},
+		"trailing bracket": {string(good) + "]", "unexpected data"},
+		"too large":        {`{"format": "oc-profiles-export", "pad": "` + strings.Repeat("x", MaxExportBytes) + `"}`, "larger than"},
 	}
 	for name, c := range cases {
 		if _, _, err := ParseExport([]byte(c.data)); err == nil || !strings.Contains(err.Error(), c.want) {
@@ -526,5 +528,66 @@ func TestValidateAssignmentsAllowlist(t *testing.T) {
 		if err := ValidateAssignments(prof("p", map[string]Assignment{RoleWorker: a})); err == nil {
 			t.Errorf("%+q accepted", a)
 		}
+	}
+}
+
+func TestExportValidatesLikeImport(t *testing.T) {
+	p := newPaths(t)
+	writeDoc(t, p, wrapDoc(gentleAgents()))
+	dir := t.TempDir()
+	cases := map[string]struct {
+		profile Profile
+		want    string
+	}{
+		"long name": {prof(strings.Repeat("a", MaxProfileNameLen+1), nil), "longer than 64 characters"},
+		"tilde":     {prof("work", map[string]Assignment{RoleWorker: {Model: "openai/gpt~x"}}), "characters outside"},
+	}
+	for name, c := range cases {
+		// Write the store directly: these profiles bypass the TUI/CLI rules.
+		s := &Store{Paths: p, Profiles: Profiles{Version: StoreVersion, Profiles: []Profile{c.profile}}, Sources: obj()}
+		if err := s.Save(); err != nil {
+			t.Fatal(err)
+		}
+		out := filepath.Join(dir, name+".json")
+		_, err := ExportStore(p, out, "dev", false)
+		if err == nil || !strings.Contains(err.Error(), "cannot export: invalid profiles") || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: err = %v", name, err)
+		}
+		if _, statErr := os.Lstat(out); !errors.Is(statErr, os.ErrNotExist) {
+			t.Errorf("%s: file written", name)
+		}
+		// Import rejects the same profile with the same message.
+		data, _ := json.Marshal(Profiles{Version: StoreVersion, Profiles: []Profile{c.profile}})
+		if _, _, err := ParseExport(rawExport(t, string(data))); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: import err = %v", name, err)
+		}
+	}
+}
+
+func TestExportForceResetsMode(t *testing.T) {
+	p := newPaths(t)
+	writeDoc(t, p, wrapDoc(gentleAgents()))
+	newStore(t, p, prof("work", nil))
+	out := filepath.Join(t.TempDir(), "export.json")
+	writeTestFile(t, out, []byte("old"))
+	if err := os.Chmod(out, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ExportStore(p, out, "dev", true); err != nil {
+		t.Fatal(err)
+	}
+	if info, _ := os.Stat(out); info.Mode().Perm() != 0o600 {
+		t.Fatalf("mode = %v", info.Mode().Perm())
+	}
+	// Store files keep their mode (mode-preserving writes are unchanged).
+	if err := os.Chmod(p.ProfilesFile(), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	s, _ := LoadStore(p)
+	if err := s.SaveProfiles(); err != nil {
+		t.Fatal(err)
+	}
+	if info, _ := os.Stat(p.ProfilesFile()); info.Mode().Perm() != 0o640 {
+		t.Fatalf("store mode = %v", info.Mode().Perm())
 	}
 }

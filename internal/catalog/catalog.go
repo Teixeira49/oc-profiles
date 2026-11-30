@@ -116,19 +116,38 @@ func LoadVariants(path string) (map[string]map[string][]string, error) {
 	return v, nil
 }
 
-// Discover runs `opencode models` (binary overridable via bin) and loads the
-// variants cache. The variants error is non-fatal and returned separately.
+// DefaultTimeout bounds `opencode models` in Discover.
+const DefaultTimeout = 60 * time.Second
+
+// waitDelay is how long Discover waits for the output pipes to close after
+// the timeout kills `opencode models`, in case a child process it started
+// still holds them.
+const waitDelay = 2 * time.Second
+
+// Discover runs `opencode models` (binary overridable via bin) with
+// DefaultTimeout and loads the variants cache. The variants error is
+// non-fatal and returned separately.
 func Discover(ctx context.Context, bin, variantsFile string) (Catalog, error, error) {
+	return DiscoverWithTimeout(ctx, bin, variantsFile, DefaultTimeout)
+}
+
+// DiscoverWithTimeout is Discover with an explicit time limit; exceeding it
+// returns an "opencode models timed out after <timeout>" error.
+func DiscoverWithTimeout(ctx context.Context, bin, variantsFile string, timeout time.Duration) (Catalog, error, error) {
 	if bin == "" {
 		bin = "opencode"
 	}
-	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, "models")
+	cmd.WaitDelay = waitDelay
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return Catalog{}, fmt.Errorf("opencode models timed out after %s", timeout), nil
+		}
 		msg := strings.TrimSpace(stderr.String())
 		if msg != "" {
 			err = fmt.Errorf("%w: %s", err, msg)

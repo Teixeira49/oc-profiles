@@ -30,9 +30,7 @@ const modelCheckTimeout = 10 * time.Second
 // loadCatalog lists this machine's models for the import model check;
 // swapped by tests.
 var loadCatalog = func(paths core.Paths) (catalog.Catalog, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), modelCheckTimeout)
-	defer cancel()
-	cat, err, _ := catalog.Discover(ctx, os.Getenv(core.EnvOpencodeBin), paths.VariantsFile)
+	cat, err, _ := catalog.DiscoverWithTimeout(context.Background(), os.Getenv(core.EnvOpencodeBin), paths.VariantsFile, modelCheckTimeout)
 	return cat, err
 }
 
@@ -263,16 +261,16 @@ func reportImport(paths core.Paths, file string, outcome core.ImportOutcome, res
 	} else {
 		printApplyChanges(out, "Applied", paths, res.Apply)
 	}
-	if err := snapshot(paths, out); err != nil {
-		return err
-	}
+	// The import is committed either way: a failed snapshot is reported after
+	// the model check so its warnings are not lost.
+	snapErr := snapshot(paths, out)
 	if models := outcome.ImportedModels(); len(models) > 0 {
 		fmt.Fprintln(errOut, "Checking models…")
 		for _, w := range modelWarnings(paths, models) {
 			fmt.Fprintf(out, "  ! %s\n", w)
 		}
 	}
-	return nil
+	return snapErr
 }
 
 // modelWarnings reports imported models this machine's OpenCode doesn't

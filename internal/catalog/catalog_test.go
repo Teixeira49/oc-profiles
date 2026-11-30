@@ -1,10 +1,12 @@
 package catalog
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestParseModelsGroupsByProviderNewestFirst(t *testing.T) {
@@ -51,5 +53,23 @@ func TestHasAndMissing(t *testing.T) {
 	}
 	if got := strings.Join(c.Missing([]string{"openai/gpt-5", "zai/glm", "openai/gpt-4"}), ","); got != "zai/glm,openai/gpt-4" {
 		t.Fatalf("Missing = %s", got)
+	}
+}
+
+func TestDiscoverTimesOutWhenAChildHoldsThePipe(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "opencode")
+	// The background child inherits stdout and outlives the killed shell.
+	script := "#!/bin/sh\nsleep 5 &\nsleep 5\n"
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	_, err, _ := DiscoverWithTimeout(context.Background(), bin, filepath.Join(dir, "v.json"), 200*time.Millisecond)
+	if err == nil || !strings.Contains(err.Error(), "timed out after 200ms") {
+		t.Fatalf("err = %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 4*time.Second {
+		t.Fatalf("took %v; the child held the pipe past the timeout", elapsed)
 	}
 }

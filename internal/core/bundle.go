@@ -94,14 +94,17 @@ func encodeJSON(v any, indent bool) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-// MarshalExport builds an export document for ps. The sddCleanup flag is
+// MarshalExport builds an export document for ps after checking it with
+// ValidateTransferable (the rules import applies). The sddCleanup flag is
 // never exported.
 func MarshalExport(ps Profiles, version string, createdAt time.Time) ([]byte, error) {
 	clean := Profiles{Version: StoreVersion, Profiles: []Profile{}}
 	for _, p := range ps.Profiles {
 		clean.Profiles = append(clean.Profiles, p.Clone())
 	}
-	clean.Sort()
+	if err := ValidateTransferable(&clean); err != nil {
+		return nil, fmt.Errorf("cannot export: invalid profiles: %w", err)
+	}
 	profilesRaw, err := encodeJSON(clean, false)
 	if err != nil {
 		return nil, err
@@ -133,7 +136,10 @@ func decodeStrict(data []byte, v any) error {
 	if err := dec.Decode(v); err != nil {
 		return err
 	}
-	if dec.More() {
+	// Anything but a clean end of input after the value is rejected,
+	// including stray closing brackets that dec.More would not report.
+	var extra json.RawMessage
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
 		return errors.New("unexpected data after the JSON document")
 	}
 	return nil
@@ -202,26 +208,39 @@ func parseExportProfiles(raw []byte) (Profiles, error) {
 		return Profiles{}, fmt.Errorf("unsupported profiles schema v%d", ps.Version)
 	}
 	ps.SDDCleanup = false
+	if err := ValidateTransferable(&ps); err != nil {
+		return Profiles{}, err
+	}
+	return ps, nil
+}
+
+// ValidateTransferable applies the export-file rules to a profile set: 1 to
+// MaxExportProfiles profiles, valid unique names of at most
+// MaxProfileNameLen characters, and ValidateAssignments for each profile.
+// Export runs it before writing and import after reading, so a file that
+// export writes is always accepted by import. It fills nil model maps and
+// sorts the profiles.
+func ValidateTransferable(ps *Profiles) error {
 	if len(ps.Profiles) == 0 {
-		return Profiles{}, errors.New("the file holds no profiles")
+		return errors.New("there are no profiles")
 	}
 	if len(ps.Profiles) > MaxExportProfiles {
-		return Profiles{}, fmt.Errorf("too many profiles (%d, limit %d)", len(ps.Profiles), MaxExportProfiles)
+		return fmt.Errorf("too many profiles (%d, limit %d)", len(ps.Profiles), MaxExportProfiles)
 	}
 	for _, p := range ps.Profiles {
 		if len(p.Name) > MaxProfileNameLen {
-			return Profiles{}, fmt.Errorf("profile name %.20q... is longer than %d characters", p.Name, MaxProfileNameLen)
+			return fmt.Errorf("profile name %.20q... is longer than %d characters", p.Name, MaxProfileNameLen)
 		}
 	}
-	if err := validateProfileSet(&ps); err != nil {
-		return Profiles{}, err
+	if err := validateProfileSet(ps); err != nil {
+		return err
 	}
 	for _, p := range ps.Profiles {
 		if err := ValidateAssignments(p); err != nil {
-			return Profiles{}, fmt.Errorf("profile %s: %w", p.Name, err)
+			return fmt.Errorf("profile %s: %w", p.Name, err)
 		}
 	}
-	return ps, nil
+	return nil
 }
 
 // ValidateAssignments checks that every key is a known role and that models
@@ -333,7 +352,8 @@ func WriteExport(path string, data []byte, force bool) error {
 	if dir := filepath.Dir(path); !dirExists(dir) {
 		return fmt.Errorf("directory %s does not exist", dir)
 	}
-	return writeFileAtomic(path, data, 0o600)
+	// Always 0600, even when replacing a file with another mode.
+	return writeFileAtomicMode(path, data, 0o600, true)
 }
 
 // ExportStore writes the store's profiles to path and returns the exported
