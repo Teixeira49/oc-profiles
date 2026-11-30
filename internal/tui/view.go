@@ -33,6 +33,16 @@ func (m Model) View() string {
 		body = m.viewBackups()
 	case screenRestoreConfirm:
 		body = m.viewRestoreConfirm()
+	case screenPath:
+		body = m.viewPath()
+	case screenExportConfirm:
+		body = m.viewExportConfirm()
+	case screenImportMode:
+		body = m.viewImportMode()
+	case screenImportConflict:
+		body = m.viewImportConflict()
+	case screenReplaceConfirm:
+		body = m.viewReplaceConfirm()
 	}
 	return frameStyle.Render(body)
 }
@@ -68,7 +78,9 @@ func (m Model) viewImport() string {
 	b.WriteString(subtextStyle.Render("and keeps model assignments in its own store, so profiles survive `gentle-ai sync`."))
 	b.WriteString("\n\n")
 	b.WriteString(m.messages())
-	b.WriteString(renderOptions([]string{"Import from opencode.json", "Quit"}, m.cursor))
+	b.WriteString(subtextStyle.Render("Moving from another computer? Import from file reads a file written by Export profiles."))
+	b.WriteString("\n\n")
+	b.WriteString(renderOptions([]string{"Import from opencode.json", "Import from file", "Quit"}, m.cursor))
 	b.WriteString("\n")
 	b.WriteString(helpStyle.Render("j/k: navigate • enter: confirm • esc: quit"))
 	return b.String()
@@ -127,10 +139,10 @@ func (m Model) viewList() string {
 	for _, p := range profiles {
 		options = append(options, fmt.Sprintf("• %s ─── %s", p.Name, p.Get(core.RoleOrchestrator).Label("(no model assigned)")))
 	}
-	options = append(options, "Create new profile", "Quit")
+	options = append(options, "Create new profile", "Export profiles", "Import profiles", "Quit")
 	b.WriteString(renderOptions(options, m.cursor))
 	b.WriteString("\n")
-	b.WriteString(helpStyle.Render("j/k: navigate • enter/e: edit • n: new • r: rename • d: delete • a: apply • s: sync • b: backups • esc: quit"))
+	b.WriteString(helpStyle.Render("j/k: navigate • enter/e: edit • n: new • r: rename • d: delete • a: apply • s: sync • b: backups • x: export • i: import • esc: quit"))
 	return b.String()
 }
 
@@ -164,22 +176,25 @@ func (m Model) viewName() string {
 }
 
 // nameField renders the profile-name text input and its validation error.
-func (m Model) nameField() string {
+func (m Model) nameField() string { return textField(m.nameInput, m.namePos, m.nameErr) }
+
+// textField renders a single-line text input with its cursor and error.
+func textField(text []rune, pos int, errText string) string {
 	var b, input strings.Builder
-	for i, r := range m.nameInput {
-		if i == m.namePos {
+	for i, r := range text {
+		if i == pos {
 			input.WriteString(selectedStyle.Render("|"))
 		}
 		input.WriteRune(r)
 	}
-	if m.namePos == len(m.nameInput) {
+	if pos == len(text) {
 		input.WriteString(selectedStyle.Render("|"))
 	}
 	b.WriteString(unselectedStyle.Render("  > "))
 	b.WriteString(input.String())
 	b.WriteString("\n\n")
-	if m.nameErr != "" {
-		b.WriteString(errorStyle.Render("✗ " + m.nameErr))
+	if errText != "" {
+		b.WriteString(errorStyle.Render("✗ " + errText))
 		b.WriteString("\n\n")
 	}
 	return b.String()

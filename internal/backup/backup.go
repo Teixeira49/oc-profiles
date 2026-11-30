@@ -10,8 +10,6 @@ package backup
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,6 +19,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Teixeira49/oc-profiles/internal/core"
 )
 
 // SchemaVersion is the snapshot document format version.
@@ -69,17 +69,6 @@ func historyPath(dir string, seq int64) string {
 	return filepath.Join(historyDir(dir), fmt.Sprintf("snap-%06d.json", seq))
 }
 
-// checksum hashes the compact form of the payload, so indentation of the
-// snapshot file does not matter.
-func checksum(payload []byte) (string, error) {
-	var buf bytes.Buffer
-	if err := json.Compact(&buf, payload); err != nil {
-		return "", err
-	}
-	sum := sha256.Sum256(buf.Bytes())
-	return hex.EncodeToString(sum[:]), nil
-}
-
 // buildPayload wraps the raw store files into a payload.
 func buildPayload(profilesRaw, templatesRaw []byte) ([]byte, error) {
 	if !json.Valid(profilesRaw) {
@@ -125,7 +114,7 @@ func Read(path string) (Document, Payload, Info, error) {
 		info.Err = fmt.Errorf("unsupported snapshot schema %d", doc.Schema)
 		return doc, Payload{}, info, info.Err
 	}
-	sum, err := checksum(doc.Payload)
+	sum, err := core.PayloadChecksum(doc.Payload)
 	if err != nil || sum != doc.SHA256 {
 		info.Err = errors.New("checksum mismatch (snapshot is corrupt)")
 		return doc, Payload{}, info, info.Err
@@ -250,7 +239,7 @@ func Write(dir string, profilesRaw, templatesRaw []byte) (Info, bool, error) {
 	if err != nil {
 		return Info{}, false, err
 	}
-	sum, err := checksum(payload)
+	sum, err := core.PayloadChecksum(payload)
 	if err != nil {
 		return Info{}, false, err
 	}

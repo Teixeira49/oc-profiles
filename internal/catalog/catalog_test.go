@@ -43,3 +43,13 @@ func TestLoadVariants(t *testing.T) {
 		t.Fatal("unknown model should have no efforts")
 	}
 }
+
+func TestHasAndMissing(t *testing.T) {
+	c := Catalog{Providers: ParseModels([]byte("openai/gpt-5\nopenrouter/anthropic/claude-3\n"))}
+	if !c.Has("openai/gpt-5") || !c.Has("openrouter/anthropic/claude-3") || c.Has("openai/gpt-4") || c.Has("nope") {
+		t.Fatal("Has wrong")
+	}
+	if got := strings.Join(c.Missing([]string{"openai/gpt-5", "zai/glm", "openai/gpt-4"}), ","); got != "zai/glm,openai/gpt-4" {
+		t.Fatalf("Missing = %s", got)
+	}
+}

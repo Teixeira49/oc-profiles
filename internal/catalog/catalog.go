@@ -42,6 +42,32 @@ func (c Catalog) Efforts(provider, model string) []string {
 	return c.Variants[provider][model]
 }
 
+// Has reports whether "provider/model" is in the catalog.
+func (c Catalog) Has(model string) bool {
+	provider, id, ok := strings.Cut(model, "/")
+	if !ok {
+		return false
+	}
+	for _, m := range c.Providers[provider] {
+		if m == id {
+			return true
+		}
+	}
+	return false
+}
+
+// Missing returns the models (as "provider/model") that are not in the
+// catalog, in input order.
+func (c Catalog) Missing(models []string) []string {
+	var out []string
+	for _, m := range models {
+		if !c.Has(m) {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
 // ParseModels parses `opencode models` output (one "provider/model" per line).
 func ParseModels(out []byte) map[string][]string {
 	providers := map[string][]string{}
