@@ -7,6 +7,7 @@
 - [Backup mirror and recovery](#backup-mirror-and-recovery)
 - [SDD → ODD migration](#sdd--odd-migration)
 - [Interaction with gentle-ai](#interaction-with-gentle-ai)
+- [Self-update](#self-update)
 - [Design decisions](#design-decisions)
 
 ## Overview
@@ -48,15 +49,16 @@ flowchart LR
 
 | Package | Responsibility |
 | --- | --- |
-| `cmd/oc-profiles` | CLI entry point: flag parsing (flags anywhere, per-command checks for `import FILE`), command dispatch, `transfer.go` (export / import FILE prompts and output), read-only diagnosis vs. auto-recovery, output formatting, rename rollback, version stamping (`main.version`). |
+| `cmd/oc-profiles` | CLI entry point: flag parsing (flags anywhere, per-command checks for `import FILE` and `update`), command dispatch, `transfer.go` (export / import FILE prompts and output), `update.go` (update prompts and output), read-only diagnosis vs. auto-recovery, output formatting, rename rollback, version stamping (`main.version`, `main.installMethod`). |
 | `internal/core` | The domain. `roles.go` (roles, naming, name rules, token rewrite), `model.go` (profiles, assignments, rename), `render.go` (generate an agent from a source, validation gate), `apply.go` (reconcile `opencode.json`), `importer.go` (import, `opencode.json` reading), `bundle.go` (export file format, validation of untrusted export files, the shared payload checksum), `importplan.go` (import-from-file plan, merge/replace resolution, commit), `txn.go` (save + apply transaction that restores the store and `opencode.json` when apply fails, used by import and rename), `migrate.go` + `legacy.go` (v1 → v2 and the SDD cleanup), `store.go` (store I/O, symlink-safe atomic writes), `paths.go` (locations, env overrides). |
 | `internal/ojson` | Order-preserving JSON. Parses objects keeping key order and numbers as `json.Number`, and re-encodes with 2-space indent, optionally HTML-escaped, so untouched parts of `opencode.json` stay byte-identical. |
 | `internal/backup` | The mirror: snapshot documents (checksummed with `core.PayloadChecksum`), history rotation, `Recover`, `Diagnose`, `RestoreSeq`, `Sync`. Depends on `core`. |
 | `internal/catalog` | Model discovery: runs `opencode models`, groups by provider (newest first), loads gentle-ai's `model-variants.json` effort cache; `Has`/`Missing` tell which `provider/model` strings the catalog lacks. |
-| `internal/tui` | Bubble Tea UI: `model.go` (state machine and keys), `view.go` (screens), `transfer.go` (export/import screens), `picker.go` (provider → model → effort picker), `styles.go` (gentle-ai 3.7 Rose Pine styles). |
+| `internal/tui` | Bubble Tea UI: `model.go` (state machine and keys), `view.go` (screens), `transfer.go` (export/import screens), `update.go` (check/confirm/install screen, run as `tea.Cmd`s), `picker.go` (provider → model → effort picker), `styles.go` (gentle-ai 3.7 Rose Pine styles). |
+| `internal/update` | Signed self-update (`Updater` interface shared by CLI and TUI; `messages.go` for shared user-facing texts; `net.go` for the host allowlist, timeouts and HTTP error messages): GitHub release lookup, semver comparison, minisign verification of `checksums.txt` with the embedded `minisign.pub`, archive checksum and safe extraction, smoke test, atomic swap keeping `<binary>.old`. Depends on nothing else in the module. |
 
 Dependencies point one way: `cmd` and `tui` → `backup` → `core` → `ojson`;
-`cmd` and `tui` → `catalog`.
+`cmd` and `tui` → `catalog`; `cmd` and `tui` → `update`.
 
 ## Data model
 
@@ -244,6 +246,41 @@ oc-profiles never edits gentle-ai's agents. It reads them as templates, so
 running `oc-profiles sync` after `gentle-ai sync` propagates upstream prompt
 and permission changes into every profile.
 
+## Self-update
+
+Threat model: anyone who can publish a GitHub release (compromised account,
+leaked token, compromised workflow action) can publish a binary and a
+matching `checksums.txt`, so checksums alone prove nothing. Trust comes from
+a minisign signature over `checksums.txt`, made offline with a key that never
+touches GitHub, verified against the public key compiled into the binary. The
+signature's trusted comment must be exactly `oc-profiles v<target>`, so an
+old signed `checksums.txt` cannot be replayed to freeze or downgrade users.
+
+Releases are created as drafts, so users never see an unsigned release. The
+maintainer's `scripts/sign-release.sh` checks the tag commit, the exact asset
+set and every checksum, rebuilds the tag reproducibly and requires the
+released binaries to be byte-identical before signing; only after the
+uploaded signature verifies does it publish the release (see
+[development.md](development.md#signing-a-release)).
+
+Network access is limited to an allowlist of GitHub hosts and repository
+paths (checked on every redirect), with response-header, stall and overall
+timeouts; rate limiting and 5xx answers get their own messages. The CLI and
+the TUI share one `update.Updater` interface and the message helpers in
+`internal/update/messages.go`.
+
+```mermaid
+flowchart TD
+    A["release build?<br/>(main.installMethod)<br/>signing key embedded?<br/>binary dir writable?"] -- "no" --> R["refuse, suggest manual command"]
+    A -- "yes" --> B["GET releases/latest (or tags/vX)<br/>semver: newer, or explicit --version"]
+    B --> C["download checksums.txt + .minisig<br/>verify signature + trusted comment"]
+    C --> D["download tar.gz, sha256 = signed line"]
+    D --> E["extract only the oc-profiles regular file<br/>to a temp file next to the binary"]
+    E --> F["smoke test: new --version = target"]
+    F --> G["hard-link current → .old,<br/>rename temp → binary (atomic)"]
+    C & D & E & F -- "any failure" --> X["fail closed: binary untouched,<br/>temp files removed"]
+```
+
 ## Design decisions
 
 | Decision | Why | Tradeoff |
@@ -255,4 +292,5 @@ and permission changes into every profile.
 | Whole-token rewrite with path exceptions | Prompts reference agent names in prose and permissions | Unusual phrasings (`gentle-ai-worker: …`) are deliberately not rewritten |
 | Store wins over the mirror | Never overwrite user data silently | A newer mirror needs an explicit `backup restore` |
 | Read-only commands never recover | `list`/`--dry-run` stay side-effect free | You must run `sync` to repair |
+| Self-update trusts an offline minisign key, not GitHub | A compromised release pipeline cannot ship a binary users will install | Releases need a manual signing step; only one key is embedded, so losing or rotating it means every user reinstalls manually once (multiple trusted keys and a minimum-version floor are future work) |
 | macOS and Linux only | POSIX permission semantics, symlink handling and directory fsync are tested there; config paths follow XDG | No Windows build |

@@ -39,6 +39,8 @@ Usage:
   oc-profiles backup list        list backup snapshots
   oc-profiles backup restore [--seq N] --yes
                                  restore the store from a snapshot (newest valid by default), then sync
+  oc-profiles update [--check] [--yes] [--version vX.Y.Z]
+                                 check for / install a newer signed release (release builds only)
 
 Flags (any command):
   --opencode-dir DIR   OpenCode config dir   (env OC_PROFILES_OPENCODE_DIR, default ~/.config/opencode)
@@ -54,12 +56,17 @@ const (
 	usageExport     = "oc-profiles export FILE [--force]"
 	usageImport     = "oc-profiles import [--force [--allow-empty]]"
 	usageImportFile = "oc-profiles import FILE [--merge [--on-conflict=overwrite|skip] | --replace [--yes]]"
+	usageUpdate     = "oc-profiles update [--check] [--yes] [--version vX.Y.Z]"
 )
 
 // version is overridden at build time with -ldflags "-X main.version=...".
 // When unset (e.g. `go install ...@vX.Y.Z`), resolveVersion falls back to the
 // module version recorded in the binary's build info.
 var version = "dev"
+
+// installMethod is stamped "release" by GoReleaser (-X main.installMethod=release).
+// Binaries built any other way (go install, make build) cannot self-update.
+var installMethod = ""
 
 func resolveVersion(stamped string, info *debug.BuildInfo, ok bool) string {
 	if stamped != "dev" || !ok || info == nil {
@@ -104,7 +111,15 @@ func run(args []string, stdout, stderr io.Writer) error {
 	allowEmpty := fs.Bool("allow-empty", false, "")
 	dryRun := fs.Bool("dry-run", false, "")
 	noApply := fs.Bool("no-apply", false, "")
-	showVersion := fs.Bool("version", false, "")
+	// `update --version vX.Y.Z` takes a value; everywhere else --version is
+	// the boolean "print the version" flag.
+	showVersion, targetVersion := new(bool), new(string)
+	if cmd == "update" {
+		fs.StringVar(targetVersion, "version", "", "")
+	} else {
+		fs.BoolVar(showVersion, "version", false, "")
+	}
+	check := fs.Bool("check", false, "")
 	merge := fs.Bool("merge", false, "")
 	replace := fs.Bool("replace", false, "")
 	onConflict := fs.String("on-conflict", "", "")
@@ -130,7 +145,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return nil
 	}
 	// Accepted positional argument counts per command (default: none).
-	arity := map[string][]int{"rename": {2}, "backup": {1}, "export": {1}, "import": {0, 1}}[cmd]
+	arity := map[string][]int{"rename": {2}, "backup": {1}, "export": {1}, "import": {0, 1}, "update": {0}}[cmd]
 	if arity == nil {
 		arity = []int{0}
 	}
@@ -144,6 +159,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 			return fmt.Errorf("usage: oc-profiles rename OLD NEW [--no-apply]")
 		case "backup":
 			return fmt.Errorf("usage: oc-profiles backup list | backup restore [--seq N] --yes")
+		case "update":
+			return fmt.Errorf("usage: %s", usageUpdate)
 		}
 		return fmt.Errorf("unexpected arguments: %v", positional)
 	}
@@ -151,13 +168,18 @@ func run(args []string, stdout, stderr io.Writer) error {
 	// Read-only commands never mutate the store: they only diagnose. Mutating
 	// commands auto-recover a missing/corrupt store from the backup mirror
 	// first (import from opencode.json and restore manage the store
-	// themselves; the TUI recovers on start). Export only reads the store.
+	// themselves; the TUI recovers on start). Export only reads the store;
+	// update never touches it.
 	importFile := cmd == "import" && len(positional) == 1
 	if err := checkFlags(cmd, importFile, set, *onConflict); err != nil {
 		return err
 	}
+	if cmd == "update" && set["version"] && strings.TrimSpace(*targetVersion) == "" {
+		return errEmptyVersion
+	}
 	readOnly := cmd == "list" || cmd == "help" || cmd == "export" || (cmd == "apply" && *dryRun) || (cmd == "backup" && positional[0] == "list")
 	switch {
+	case cmd == "update":
 	case readOnly:
 		if err := diagnoseStore(paths, cmd == "backup", stderr); err != nil {
 			return err
@@ -170,7 +192,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 
 	switch cmd {
 	case "":
-		return tui.Run(paths)
+		return tui.Run(paths, newUpdater())
 	case "sync":
 		return cmdSync(paths, stdout)
 	case "backup":
@@ -197,6 +219,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return cmdRename(paths, positional[0], positional[1], *noApply, stdout)
 	case "list":
 		return cmdList(paths, stdout)
+	case "update":
+		return cmdUpdate(updateOptions{check: *check, yes: *yes, version: *targetVersion}, stdout, stderr)
 	case "help":
 		fmt.Fprint(stdout, usage)
 		return nil
@@ -340,20 +364,39 @@ func reportApply(paths core.Paths, res core.ApplyResult, out io.Writer) error {
 	return snapshot(paths, out)
 }
 
-// Flags that only `import FILE` accepts, and the flags every command accepts.
+// Flags that only `import FILE` or `update` accept, and the flags every
+// command accepts.
 var (
 	importFileOnlyFlags = []string{"merge", "replace", "on-conflict"}
+	updateOnlyFlags     = []string{"check"}
 	globalFlags         = []string{"opencode-dir", "store-dir", "variants", "backup-dir", "version"}
 )
 
 // checkFlags rejects flags that make no sense for the command: `import FILE`
-// accepts only its own flags, and its flags are refused elsewhere.
+// and `update` accept only their own flags, and theirs are refused elsewhere.
 func checkFlags(cmd string, importFile bool, set map[string]bool, onConflict string) error {
 	names := make([]string, 0, len(set))
 	for n := range set {
 		names = append(names, n)
 	}
 	sort.Strings(names)
+	if cmd == "update" {
+		allowed := append(append([]string{"yes"}, updateOnlyFlags...), globalFlags...)
+		for _, n := range names {
+			if !slices.Contains(allowed, n) {
+				return fmt.Errorf("--%s cannot be used with `update` (usage: %s)", n, usageUpdate)
+			}
+		}
+		if set["check"] && set["yes"] {
+			return errors.New("--yes confirms an install; it cannot be combined with --check")
+		}
+		return nil
+	}
+	for _, n := range names {
+		if slices.Contains(updateOnlyFlags, n) {
+			return fmt.Errorf("--%s is only valid with `oc-profiles update`", n)
+		}
+	}
 	if !importFile {
 		for _, n := range names {
 			if slices.Contains(importFileOnlyFlags, n) {

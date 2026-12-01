@@ -22,7 +22,7 @@ On start, the TUI:
 ### Profile list ("ODD Profiles")
 
 Lists every profile with its orchestrator model, then "Create new profile",
-"Export profiles", "Import profiles" and "Quit".
+"Export profiles", "Import profiles", "Check for updates" and "Quit".
 
 | Key | Action |
 | --- | --- |
@@ -37,6 +37,7 @@ Lists every profile with its orchestrator model, then "Create new profile",
 | `b` | Open the Backups screen |
 | `x` | Export profiles to a file |
 | `i` | Import profiles from a file |
+| `u` | Check for updates (see [Updates](#updates)) |
 | `esc` / `q` | Quit |
 
 A banner above the list tells you when `opencode.json` needs an apply:
@@ -130,6 +131,33 @@ Both start with a file path input prefilled with `~/oc-profiles-export.json`
 
 The no-store **Import** screen also offers "Import from file" for setting up a
 new computer.
+
+### Updates
+
+`u` (or "Check for updates") asks GitHub for the latest release; nothing is
+checked unless you press it. Binaries that cannot update themselves (built
+with `go install` or `make build`, no release signing key, or a binary
+directory you can't write to) show the reason and the manual command instead.
+
+While it shows "Checking for updates…", `esc` cancels. When a newer release
+exists it shows the current and latest versions and the release page, with
+"Install vX.Y.Z" or "Cancel" (the default). Installing shows "Downloading and
+verifying vX.Y.Z…" (`esc` cancels before anything is replaced); the release is
+verified exactly like [`oc-profiles update`](commands.md#update). On success
+the status line says "Updated oc-profiles vA → vB (previous binary kept as
+<path>.old). Restart oc-profiles to use vB."; the running TUI keeps using the
+old binary until you restart it. Pressing `u` again in the same session only
+repeats "Already updated to vB. Restart oc-profiles to use vB." (a second
+install would overwrite `<path>.old`, the only copy of the previous version).
+Verification failures are shown as errors and leave the binary unchanged.
+
+`ctrl+c` while checking quits at once. During an install it does not quit
+immediately: it cancels what can still be cancelled, shows "Finishing
+update…", waits for the install to finish or roll back, and then quits
+(printing the outcome), so the binary swap and temp-file cleanup are never
+cut short. `SIGINT`, `SIGTERM` and `SIGHUP` (closing the terminal) are
+handled the same way; only `SIGKILL` (or a power loss) can interrupt an
+install, and the next update sweeps the temp files it leaves behind.
 
 ## Workflows
 

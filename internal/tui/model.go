@@ -8,13 +8,16 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/Teixeira49/oc-profiles/internal/backup"
 	"github.com/Teixeira49/oc-profiles/internal/catalog"
 	"github.com/Teixeira49/oc-profiles/internal/core"
+	"github.com/Teixeira49/oc-profiles/internal/update"
 )
 
 type screen int
@@ -36,6 +39,7 @@ const (
 	screenImportMode
 	screenImportConflict
 	screenReplaceConfirm
+	screenUpdate
 )
 
 // CatalogLoader discovers models; injectable for tests.
@@ -79,6 +83,11 @@ type Model struct {
 	restoreInfo backup.Info
 
 	transfer transferState
+
+	updater   update.Updater // nil: self-update unavailable
+	upd       updateState
+	updatedTo string // version installed this session ("" = none); the binary is stale
+	exitNote  string // printed after the program exits
 }
 
 // New builds the root model. When the store is missing the import screen is
@@ -211,10 +220,16 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.picker.variantsW = "Effort variants unavailable: " + msg.verr.Error()
 		}
 		return m, nil
+	case updateCheckedMsg:
+		return m.onUpdateChecked(msg)
+	case updateInstalledMsg:
+		return m.onUpdateInstalled(msg)
+	case quitRequestMsg:
+		return m.quitOrFinishUpdate()
 	case tea.KeyMsg:
 		key := msg.String()
 		if key == "ctrl+c" {
-			return m, tea.Quit
+			return m.quitOrFinishUpdate()
 		}
 		switch m.screen {
 		case screenImport:
@@ -249,6 +264,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.updateImportConflict(key)
 		case screenReplaceConfirm:
 			return m.updateReplaceConfirm(key)
+		case screenUpdate:
+			return m.onUpdateKey(key)
 		}
 	}
 	return m, nil
@@ -353,6 +370,7 @@ const (
 	listCreate = iota
 	listExport
 	listImport
+	listUpdate
 	listQuit
 	listExtras
 )
@@ -378,6 +396,9 @@ func (m Model) updateList(key string) (tea.Model, tea.Cmd) {
 		m.startPath(pathExport)
 	case "i":
 		m.startPath(pathImport)
+	case "u":
+		cmd := m.startUpdateCheck()
+		return m, cmd
 	case "b":
 		m.backups = backup.List(m.paths.BackupDir)
 		m.status, m.errMsg = "", ""
@@ -408,6 +429,9 @@ func (m Model) updateList(key string) (tea.Model, tea.Cmd) {
 			m.startPath(pathExport)
 		case m.cursor == m.profileCount()+listImport:
 			m.startPath(pathImport)
+		case m.cursor == m.profileCount()+listUpdate:
+			cmd := m.startUpdateCheck()
+			return m, cmd
 		default:
 			return m, tea.Quit
 		}
@@ -842,12 +866,46 @@ func (m Model) updateDelete(key string) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// Run starts the TUI.
-func Run(paths core.Paths) error {
-	p := tea.NewProgram(New(paths, DefaultLoader(paths)), tea.WithAltScreen())
-	_, err := p.Run()
+// Run starts the TUI. upd may be nil when self-update is unavailable.
+func Run(paths core.Paths, upd update.Updater) error {
+	m := New(paths, DefaultLoader(paths))
+	m.updater = upd
+	// Bubble Tea's own signal handler would end the program on SIGINT or
+	// SIGTERM even during an install, and stops listening after the first
+	// signal; this one routes every SIGINT, SIGTERM and SIGHUP through the
+	// model, which waits for an in-flight install before quitting.
+	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithoutSignalHandler(), tea.WithFilter(filterQuit))
+	stop := forwardSignals(p)
+	final, err := p.Run()
+	stop()
 	if errors.Is(err, tea.ErrProgramKilled) {
 		return nil
 	}
+	if fm, ok := final.(Model); ok && fm.exitNote != "" {
+		fmt.Fprintln(os.Stderr, fm.exitNote)
+	}
 	return err
+}
+
+// forwardSignals sends a quitRequestMsg to p for every SIGINT, SIGTERM and
+// SIGHUP until the returned stop function is called. SIGKILL cannot be
+// caught.
+func forwardSignals(p *tea.Program) (stop func()) {
+	sigs := make(chan os.Signal, 1)
+	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	done := make(chan struct{})
+	go func() {
+		for {
+			select {
+			case <-sigs:
+				p.Send(quitRequestMsg{})
+			case <-done:
+				return
+			}
+		}
+	}()
+	return func() {
+		signal.Stop(sigs)
+		close(done)
+	}
 }
