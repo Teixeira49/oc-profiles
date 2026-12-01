@@ -47,13 +47,36 @@ curl -sSL https://github.com/Teixeira49/oc-profiles/releases/download/v0.2.0/oc-
 install -m 0755 oc-profiles ~/.local/bin/
 ```
 
-With Go:
+Release binaries update themselves with `oc-profiles update` (signed
+releases only, see below).
+
+With Go (update by running the same command again):
 
 ```sh
 go install github.com/Teixeira49/oc-profiles/cmd/oc-profiles@latest
 ```
 
 From source: `make install` (to `~/.local/bin`, or `make install PREFIX=/opt/homebrew/bin`).
+
+### Verifying a release download
+
+Each release's `checksums.txt` is signed offline by the maintainer with
+[minisign](https://jedisct1.github.io/minisign/); the public key is
+[`internal/update/minisign.pub`](internal/update/minisign.pub). With the
+archive, `checksums.txt` and `checksums.txt.minisig` in one directory:
+
+```sh
+minisign -Vm checksums.txt -P <public key: the second line of minisign.pub>
+shasum -a 256 -c --ignore-missing checksums.txt
+```
+
+The first command must print `Signature and comment signature verified` and
+`Trusted comment: oc-profiles vX.Y.Z` for the version you downloaded; the
+second must print `OK` for the archive. `oc-profiles update` performs the
+same checks automatically. Releases stay drafts until the maintainer has checked
+that the published binaries are byte-identical to a local reproducible build
+of the tag and signed them (see
+[docs/development.md](docs/development.md#signing-a-release)).
 
 ## Quickstart
 
@@ -81,6 +104,7 @@ Upgrading from gentle-ai 3.7 SDD profiles: run `oc-profiles migrate`, then
 | `oc-profiles list` | List profiles and their orchestrator model |
 | `oc-profiles backup list` | List backup snapshots |
 | `oc-profiles backup restore [--seq N] --yes` | Restore the store from a snapshot, then sync |
+| `oc-profiles update [--check] [--yes] [--version vX.Y.Z]` | Check for / install a newer signed release (release binaries only) |
 | `oc-profiles version` | Print the version (also `--version`) |
 
 ## Documentation

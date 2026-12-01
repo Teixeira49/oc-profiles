@@ -28,9 +28,12 @@ A flag beats its environment variable, which beats the default.
 Command-specific flags: `--force`, `--allow-empty` (import), `--merge`,
 `--replace`, `--on-conflict`, `--yes` (import FILE), `--force` (export),
 `--dry-run` (apply), `--no-apply` (rename), `--seq N`, `--yes` (backup
-restore). Commands ignore flags they don't use, except that `import FILE`
-refuses any flag outside its own, and `--merge`, `--replace` and
-`--on-conflict` are refused on every other command.
+restore), `--check`, `--yes`, `--version vX.Y.Z` (update). Commands ignore
+flags they don't use, except that `import FILE` and `update` refuse any flag
+outside their own (global flags are always accepted), `--merge`, `--replace`
+and `--on-conflict` are refused on every other command, and `--check` is
+refused everywhere but `update`. On `update`, `--version` takes a version;
+everywhere else it prints the version.
 
 ## Exit codes
 
@@ -50,7 +53,7 @@ refuses any flag outside its own, and `--merge`, `--replace` and
   (or `store is corrupt: ...`). `backup list` prints it as a warning and still
   lists the snapshots.
 - `import` (without FILE) and `backup restore` manage the store themselves
-  and skip this step.
+  and skip this step. `update` never reads or writes the store.
 
 See [architecture.md](architecture.md#backup-mirror-and-recovery) for the
 precedence rules.
@@ -448,6 +451,105 @@ Synced to /tmp/demo/oc/opencode.json
   ...
 Backup snapshot #4 (2026-11-18T17:00:50Z, new)
 ```
+
+## `update`
+
+```
+oc-profiles update [--check] [--yes] [--version vX.Y.Z]
+```
+
+Updates the running binary to a newer **signed** GitHub release. Nothing is
+checked or downloaded unless you run this command (no startup checks, no
+telemetry).
+
+| Flag | Effect |
+| --- | --- |
+| `--check` | Print the installed and latest versions and whether an update is available; downloads release metadata only. Works on any build: a development build (`go install`, `make build`) still gets the latest release, with a note that self-update is disabled for non-release builds. Exit 0. |
+| `--yes` | Install without asking. Required when stdin is not a terminal. |
+| `--version vX.Y.Z` | Target that exact release (the `v` is optional). Allows a same-version reinstall or a downgrade, with a notice. Without it, only a newer release is installed. An empty value (`--version=`) is an error. |
+
+Without `--check` it shows the current and target versions and the release
+page, then asks `Install vX.Y.Z? [y/N]` on stderr (default No). On success:
+`Updated oc-profiles vA → vB (previous binary kept as <path>.old).` A failed
+install reports `Update failed (the installed binary is unchanged): ...`;
+`Ctrl+C` during it reports `update cancelled; nothing changed`. Restart
+oc-profiles to use the new version.
+
+Before replacing anything the updater:
+
+1. refuses binaries not built by the release workflow (`go install`,
+   `make build`): update those with
+   `go install github.com/Teixeira49/oc-profiles/cmd/oc-profiles@latest`;
+2. checks it can write to the binary's directory (symlinks resolved); it
+   never uses `sudo`;
+3. downloads `checksums.txt` and `checksums.txt.minisig`, verifies the
+   minisign signature with the public key built into the binary, and requires
+   the signature's trusted comment to be exactly `oc-profiles vX.Y.Z` for the
+   target version;
+4. downloads `oc-profiles_<version>_<os>_<arch>.tar.gz` and checks its
+   sha256 against the verified `checksums.txt`;
+5. extracts only the `oc-profiles` regular file (links, path traversal and
+   oversize entries are rejected) next to the binary, runs `<new> --version`
+   and requires it to print the target version;
+6. keeps the current binary as `<path>.old` (replacing an older `.old`) and
+   atomically renames the new one into place, keeping the installed
+   binary's permission bits (`0755` if they cannot be read).
+
+Downloads are HTTPS only and size limited, and only from allowlisted hosts:
+`api.github.com` (paths under `/repos/Teixeira49/oc-profiles/`),
+`github.com` (paths under `/Teixeira49/oc-profiles/`) and GitHub's release
+download hosts `objects.githubusercontent.com` and
+`release-assets.githubusercontent.com`; every redirect is checked too. A
+download fails if no data arrives for 30 seconds, or if the server takes
+more than 30 seconds to answer; the whole lookup is limited to 15 seconds and
+the whole install to 10 minutes.
+
+Any failure stops the update with the current binary unchanged and temp files
+removed. Temp files an interrupted update could not remove (process killed,
+power loss) are named `.oc-profiles-update-*` or
+`.oc-profiles-write-check-*` next to the binary; the next update deletes
+those older than one hour. It never touches the binary or `<path>.old`.
+Release tags with build metadata (`v1.2.3+meta`) are refused. Common refusals:
+
+| Message | Meaning |
+| --- | --- |
+| `this oc-profiles was not installed from a release archive ...` | Built from source; use `go install ...@latest` |
+| `this build has no release signing key; update manually from ...` | The binary was built before the release key existed |
+| `release vX.Y.Z is not signed yet ...` | The maintainer hasn't uploaded `checksums.txt.minisig` yet; try later |
+| `release verification failed: ...` | Bad or foreign signature, wrong trusted comment, checksum mismatch, bad archive or failed smoke test |
+| `cannot write to the directory of the oc-profiles binary ...` | Fix the directory's permissions or install manually |
+| `GitHub rate limit exceeded (HTTP 403); try again after 15:04 CET` | Too many unauthenticated GitHub API requests from your IP (also HTTP 429); wait until the time shown |
+| `GitHub refused the request (HTTP 403); this can be a rate limit, try again later` | A 403 without rate-limit headers |
+| `GitHub is unavailable (HTTP 503 ...); try again later` | GitHub returned a 5xx error |
+| `download stalled: no data received for 30s ...` | The connection stopped delivering data; check it and retry |
+| `refusing to download from an unexpected location: ...` | A release asset or redirect pointed outside the allowlisted GitHub hosts |
+
+```
+$ oc-profiles update --check
+Current version: v0.2.0
+Latest version:  v0.3.0 (https://github.com/Teixeira49/oc-profiles/releases/tag/v0.3.0)
+Update available: run `oc-profiles update` to install v0.3.0.
+
+$ oc-profiles update
+Current version: v0.2.0
+Target version:  v0.3.0
+Release:         https://github.com/Teixeira49/oc-profiles/releases/tag/v0.3.0
+Install v0.3.0? [y/N]: y
+Downloading and verifying…
+Updated oc-profiles v0.2.0 → v0.3.0 (previous binary kept as /home/me/.local/bin/oc-profiles.old).
+
+$ oc-profiles update --check      # on a development build
+Current version: dev
+Latest version:  v0.3.0 (https://github.com/Teixeira49/oc-profiles/releases/tag/v0.3.0)
+Note: This is not a release build, so self-update is disabled; install a release from https://github.com/Teixeira49/oc-profiles/releases or run `go install github.com/Teixeira49/oc-profiles/cmd/oc-profiles@latest`.
+```
+
+To undo an update, move `<path>.old` back over the binary.
+
+Known limitations: failed requests are not retried (run the command again),
+GitHub API requests are unauthenticated (`GITHUB_TOKEN` is not used, so the
+anonymous rate limit applies), and nothing prevents two updates of the same
+binary from running at the same time.
 
 ## `version` / `--version`
 

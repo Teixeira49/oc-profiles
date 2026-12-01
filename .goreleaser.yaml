@@ -11,13 +11,20 @@ builds:
   - id: oc-profiles
     main: ./cmd/oc-profiles
     binary: oc-profiles
+    # Reproducible builds: scripts/sign-release.sh rebuilds the tag locally
+    # with the same Go toolchain and requires byte-identical binaries before
+    # signing. -trimpath drops local paths, mod_timestamp pins file times to
+    # the commit, and the ldflags below are the only stamped values (no
+    # build date).
     env:
       - CGO_ENABLED=0
     flags:
       - -trimpath
-    # Same stamping as `make build`: -X main.version=<version>.
+    mod_timestamp: "{{ .CommitTimestamp }}"
+    # Same stamping as `make build` (-X main.version=<version>), plus
+    # main.installMethod=release: only release archives may self-update.
     ldflags:
-      - -s -w -X main.version={{ .Version }}
+      - -s -w -X main.version={{ .Version }} -X main.installMethod=release
     goos: [darwin, linux]
     goarch: [amd64, arm64]
 
@@ -25,10 +32,18 @@ archives:
   - id: default
     formats: [tar.gz]
     name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    builds_info:
+      mtime: "{{ .CommitDate }}"
     files:
-      - LICENSE
-      - NOTICE
-      - README.md
+      - src: LICENSE
+        info:
+          mtime: "{{ .CommitDate }}"
+      - src: NOTICE
+        info:
+          mtime: "{{ .CommitDate }}"
+      - src: README.md
+        info:
+          mtime: "{{ .CommitDate }}"
 
 checksum:
   name_template: checksums.txt
@@ -57,7 +72,11 @@ changelog:
     - title: Other changes
       order: 999
 
+# Releases start as drafts: invisible to `oc-profiles update` (and to the
+# "latest" API) until scripts/sign-release.sh has verified, signed and
+# published them.
 release:
+  draft: true
   github:
     owner: Teixeira49
     name: oc-profiles

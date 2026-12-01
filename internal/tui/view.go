@@ -43,6 +43,8 @@ func (m Model) View() string {
 		body = m.viewImportConflict()
 	case screenReplaceConfirm:
 		body = m.viewReplaceConfirm()
+	case screenUpdate:
+		body = m.viewUpdate()
 	}
 	return frameStyle.Render(body)
 }
@@ -139,10 +141,10 @@ func (m Model) viewList() string {
 	for _, p := range profiles {
 		options = append(options, fmt.Sprintf("• %s ─── %s", p.Name, p.Get(core.RoleOrchestrator).Label("(no model assigned)")))
 	}
-	options = append(options, "Create new profile", "Export profiles", "Import profiles", "Quit")
+	options = append(options, "Create new profile", "Export profiles", "Import profiles", "Check for updates", "Quit")
 	b.WriteString(renderOptions(options, m.cursor))
 	b.WriteString("\n")
-	b.WriteString(helpStyle.Render("j/k: navigate • enter/e: edit • n: new • r: rename • d: delete • a: apply • s: sync • b: backups • x: export • i: import • esc: quit"))
+	b.WriteString(helpStyle.Render("j/k: navigate • enter/e: edit • n: new • r: rename • d: delete • a: apply • s: sync • b: backups • x: export • i: import • u: update • esc: quit"))
 	return b.String()
 }
 

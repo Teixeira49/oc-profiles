@@ -68,6 +68,9 @@ type importFileOptions struct {
 	yes            bool   // confirm that --replace removes local profiles
 }
 
+// errNoAnswer is returned when stdin ends before a valid answer.
+var errNoAnswer = errors.New("cancelled (no answer)")
+
 // prompter asks questions on stderr when stdin is a terminal.
 type prompter struct {
 	in          *bufio.Reader
@@ -92,7 +95,7 @@ func (p prompter) ask(prompt, def string, choices ...string) (string, error) {
 		}
 		if err != nil {
 			fmt.Fprintln(p.out)
-			return "", errors.New("import cancelled (no answer)")
+			return "", errNoAnswer
 		}
 	}
 }
@@ -118,18 +121,18 @@ func cmdImportFile(paths core.Paths, file string, opts importFileOptions, out, e
 	ask := prompter{in: bufio.NewReader(stdin), out: errOut, interactive: stdinIsTerminal()}
 	mode, err := chooseMode(plan, opts, ask)
 	if err != nil {
-		return err
+		return importCancelled(err)
 	}
 	overwrite := map[string]bool{}
 	if mode == core.ImportMerge {
 		if overwrite, err = resolveConflicts(plan, opts, ask); err != nil {
-			return err
+			return importCancelled(err)
 		}
 	}
 	outcome := plan.Resolve(mode, overwrite)
 	if mode == core.ImportReplace {
 		if err := confirmReplace(outcome, opts, ask); err != nil {
-			return err
+			return importCancelled(err)
 		}
 	}
 	if !outcome.Changed() && core.StoreExists(paths) {
@@ -141,6 +144,14 @@ func cmdImportFile(paths core.Paths, file string, opts importFileOptions, out, e
 		return err
 	}
 	return reportImport(paths, file, outcome, res, out, errOut)
+}
+
+// importCancelled names the command in a prompter's errNoAnswer.
+func importCancelled(err error) error {
+	if errors.Is(err, errNoAnswer) {
+		return fmt.Errorf("import %w", err)
+	}
+	return err
 }
 
 // chooseMode decides merge or replace: an explicit flag wins; the question
