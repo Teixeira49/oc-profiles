@@ -212,7 +212,7 @@ these flags are refused on every other command.
 
 ```
 $ oc-profiles import profiles.json        # new computer, no store
-Import file profiles.json: 1 profile (exported 2026-11-30T18:10:55Z by oc-profiles 0.1.0)
+Import file profiles.json: 1 profile (exported 2026-11-30T18:10:55Z by oc-profiles 0.2.0)
 Created the store in /tmp/demo/store
 Merged profiles from profiles.json: 1 added, 0 overwritten, 0 skipped, 0 unchanged
   added: work
@@ -227,7 +227,7 @@ Checking models…
   ! model "openai/gpt-y" is not available in this OpenCode (`opencode models`); its agents will fail until it is
 
 $ oc-profiles import profiles.json        # on a terminal, with local profiles
-Import file profiles.json: 2 profiles (exported 2026-11-30T17:09:11Z by oc-profiles 0.1.0)
+Import file profiles.json: 2 profiles (exported 2026-11-30T17:09:11Z by oc-profiles 0.2.0)
 This computer already has 1 profile: alpha
 Merge (add new, decide on conflicts) or Replace (imported set becomes the whole set)? [m/r]: m
 
@@ -453,7 +453,7 @@ Backup snapshot #4 (2026-11-18T17:00:50Z, new)
 
 ```
 $ oc-profiles --version
-oc-profiles 0.1.0
+oc-profiles 0.2.0
 ```
 
 ## `help`
