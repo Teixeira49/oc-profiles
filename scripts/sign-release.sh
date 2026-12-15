@@ -139,6 +139,14 @@ git show "$tag_commit:internal/update/minisign.pub" >"$pubkey"
 if grep -q PLACEHOLDER "$pubkey"; then
   die "internal/update/minisign.pub at $version is the placeholder; those binaries cannot verify any signature"
 fi
+# Same check as the Release workflow: an "untrusted comment:" line and a key
+# line of 56 base64 characters (2 algorithm bytes + 8-byte id + 32-byte key),
+# starting with "RW" for Ed25519 or "U0" for SLH-DSA (the minisign 2 default).
+if [ "$(grep -c . "$pubkey")" -ne 2 ] \
+  || ! sed -n 1p "$pubkey" | grep -q '^untrusted comment: ' \
+  || ! sed -n 2p "$pubkey" | grep -Eq '^(RW|U0)[A-Za-z0-9+/]{54}$'; then
+  die "internal/update/minisign.pub at $version is not a valid minisign public key"
+fi
 
 # --- 2. release assets ----------------------------------------------------------
 
@@ -289,10 +297,16 @@ read -r answer </dev/tty || die "no answer; nothing signed"
 
 step "Signing (minisign asks for the key password)"
 signature="$work/sign/checksums.txt.minisig"
+# -x is explicit: minisign 2 would otherwise write <file>.minisig2 for an
+# SLH-DSA key, but the updater downloads checksums.txt.minisig. No -l: the
+# legacy (non-prehashed Ed25519) format is never produced.
 minisign -S -s "$key" -m "$sums" -x "$signature" -t "$comment"
 minisign -V -p "$pubkey" -m "$sums" -x "$signature" >/dev/null \
   || die "the new signature does not verify with the tag's public key (wrong secret key?)"
 grep -qxF "trusted comment: $comment" "$signature" || die "unexpected trusted comment in the signature"
+# Second line: "RU" = prehashed Ed25519 ("ED"), "U0" = SLH-DSA ("SL");
+# "RW" would be the legacy format.
+sed -n 2p "$signature" | grep -Eq '^(RU|U0)' || die "unexpected signature format (legacy or unknown algorithm)"
 
 step "Uploading checksums.txt.minisig"
 gh release upload "$version" --repo "$repo" --clobber "$signature"

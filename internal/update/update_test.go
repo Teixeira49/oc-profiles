@@ -107,9 +107,17 @@ func signPrehashed(t *testing.T, priv minisign.PrivateKey, msg []byte, comment s
 	return r.SignWithComments(priv, comment, "signature from test key")
 }
 
+// newKey generates an Ed25519 key: signing with it is fast, and the
+// fixture signs many times. SLH-DSA keys are covered by
+// TestInstallWithSLHDSAKey and the minisign CLI fixtures.
 func newKey(t *testing.T) (minisign.PublicKey, minisign.PrivateKey, []byte) {
 	t.Helper()
-	pub, priv, err := minisign.GenerateKey(rand.Reader)
+	return keyFrom(t, minisign.GenerateEdDSAKey)
+}
+
+func keyFrom(t *testing.T, generate func(io.Reader) (minisign.PublicKey, minisign.PrivateKey, error)) (minisign.PublicKey, minisign.PrivateKey, []byte) {
+	t.Helper()
+	pub, priv, err := generate(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -530,15 +538,22 @@ func placeholderKey(t *testing.T) []byte {
 	return data
 }
 
-func TestEmbeddedKeyIsPlaceholderOrValid(t *testing.T) {
+// TestEmbeddedKeyIsValid fails CI if internal/update/minisign.pub is the
+// placeholder or not a valid minisign public key: release binaries could not
+// verify any update.
+func TestEmbeddedKeyIsValid(t *testing.T) {
 	if bytes.Contains(publicKey, []byte("PLACEHOLDER")) {
-		if err := New(testCurrent, InstallMethodRelease).Supported(); !errors.Is(err, ErrNoSigningKey) {
-			t.Fatalf("placeholder key: %v", err)
-		}
-		return
+		t.Fatal("internal/update/minisign.pub is still the placeholder")
 	}
-	if _, err := parsePublicKey(publicKey); err != nil {
-		t.Fatalf("internal/update/minisign.pub is neither the placeholder nor a valid minisign public key: %v", err)
+	pk, err := parsePublicKey(publicKey)
+	if err != nil {
+		t.Fatalf("internal/update/minisign.pub is not a valid minisign public key: %v", err)
+	}
+	if alg := pk.Algorithm(); alg != minisign.EdDSA && alg != minisign.SLHDSA {
+		t.Fatalf("unexpected key algorithm %#x", alg)
+	}
+	if err := New(testCurrent, InstallMethodRelease).Supported(); errors.Is(err, ErrNoSigningKey) {
+		t.Fatalf("release build rejects the embedded key: %v", err)
 	}
 }
 
@@ -585,14 +600,35 @@ func TestInstallHonoursCancellation(t *testing.T) {
 	f.assertUntouched()
 }
 
-// TestReleaseGuardAcceptsRealKeys keeps the shell check in
-// .github/workflows/release.yml ("Require the release signing key") in sync
-// with the key format the minisign library writes.
+// releaseGuardKeyLine mirrors the key-line check in
+// .github/workflows/release.yml and scripts/sign-release.sh: base64 of
+// 2 algorithm bytes ("Ed" → "RW", "SL" → "U0"), an 8-byte key id and a
+// 32-byte key, 42 bytes = 56 characters without padding.
+var releaseGuardKeyLine = regexp.MustCompile(`^(RW|U0)[A-Za-z0-9+/]{54}$`)
+
+// TestReleaseGuardAcceptsRealKeys keeps that shell check in sync with the
+// key formats the minisign library and the minisign 2 CLI write.
 func TestReleaseGuardAcceptsRealKeys(t *testing.T) {
-	_, _, text := newKey(t)
-	lines := strings.Split(strings.TrimSpace(string(text)), "\n")
-	if len(lines) != 2 || !strings.HasPrefix(lines[0], "untrusted comment: ") ||
-		!regexp.MustCompile(`^RW[A-Za-z0-9+/]{54}$`).MatchString(lines[1]) {
-		t.Fatalf("generated key does not match the release guard:\n%s", text)
+	keys := map[string][]byte{}
+	_, _, keys["library Ed25519"] = keyFrom(t, minisign.GenerateEdDSAKey)
+	_, _, keys["library SLH-DSA"] = keyFrom(t, minisign.GenerateKey)
+	for _, name := range []string{"ed25519.pub", "slhdsa.pub"} {
+		data, err := os.ReadFile(filepath.Join("testdata", "minisign-cli", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		keys["CLI "+name] = data
+	}
+	keys["embedded"] = publicKey
+	for name, text := range keys {
+		lines := strings.Split(strings.TrimSpace(string(text)), "\n")
+		if len(lines) != 2 || !strings.HasPrefix(lines[0], "untrusted comment: ") || !releaseGuardKeyLine.MatchString(lines[1]) {
+			t.Errorf("%s does not match the release guard:\n%s", name, text)
+		}
+	}
+	for _, bad := range []string{"PLACEHOLDER", "RWQ", "U0" + strings.Repeat("A", 55), "Ux" + strings.Repeat("A", 54)} {
+		if releaseGuardKeyLine.MatchString(bad) {
+			t.Errorf("guard accepts %q", bad)
+		}
 	}
 }

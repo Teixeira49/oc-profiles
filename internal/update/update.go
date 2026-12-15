@@ -64,9 +64,12 @@ const (
 const (
 	maxAPIResponse = 1 << 20  // release metadata JSON
 	maxChecksums   = 64 << 10 // checksums.txt
-	maxSignature   = 4 << 10  // checksums.txt.minisig
-	maxArchive     = 50 << 20 // tar.gz download
-	maxBinary      = 2 * maxArchive
+	// maxSignature fits checksums.txt.minisig for both key types: about
+	// 300 bytes for Ed25519, about 10.6 KB for SLH-DSA-SHA2-128s (a
+	// 7856-byte signature, base64-encoded, plus comments).
+	maxSignature = 16 << 10
+	maxArchive   = 50 << 20 // tar.gz download
+	maxBinary    = 2 * maxArchive
 	// maxDecompressedFactor bounds all archive members together, relative
 	// to the binary size limit: room for LICENSE, NOTICE and README.md while
 	// still stopping a decompression bomb.
