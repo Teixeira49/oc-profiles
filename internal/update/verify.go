@@ -15,8 +15,10 @@ import (
 	"aead.dev/minisign"
 )
 
-// parsePublicKey parses a minisign public key file. Anything that is not a
-// valid key (including the committed placeholder) means "no signing key".
+// parsePublicKey parses a minisign public key file: an Ed25519 key
+// (minisign 0.x, or 2.x with -E) or an SLH-DSA-SHA2-128s key (the minisign
+// 2.x default). Anything that is not a valid key (including a placeholder)
+// means "no signing key".
 func parsePublicKey(text []byte) (minisign.PublicKey, error) {
 	var pk minisign.PublicKey
 	if err := pk.UnmarshalText(bytes.TrimSpace(text)); err != nil {
@@ -26,8 +28,10 @@ func parsePublicKey(text []byte) (minisign.PublicKey, error) {
 }
 
 // verifySignature checks that sig is a valid minisign signature of message
-// by pk (prehashed "ED" or legacy "Ed") and that its trusted comment is
-// exactly want. Both the message and the trusted comment are covered by the
+// by pk and that its trusted comment is exactly want. The signature
+// algorithm must match the key, which the library enforces: an Ed25519 key
+// accepts prehashed ("ED") and legacy ("Ed") signatures, an SLH-DSA key only
+// SLH-DSA ("SL") signatures. Both the message and the trusted comment are covered by the
 // signature, so a valid signature for another release cannot be replayed.
 func verifySignature(pk minisign.PublicKey, message, sig []byte, want string) error {
 	if !minisign.Verify(pk, message, sig) {

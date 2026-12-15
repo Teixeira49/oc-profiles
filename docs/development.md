@@ -108,12 +108,20 @@ cannot produce an update users will install.
    minisign -G -f -p internal/update/minisign.pub -s ~/.minisign/oc-profiles.key
    ```
 
+   minisign 2.x generates a post-quantum **SLH-DSA-SHA2-128s** key by
+   default (key line starting with `U0`, signatures of about 10.6 KB);
+   this is supported, and is the key oc-profiles uses. Adding `-E` would
+   generate a classic Ed25519 key instead (key line starting with `RW`),
+   which is also supported. Either way the updater only accepts
+   signatures of the embedded key's algorithm. Note that minisign 0.12 and
+   earlier cannot verify SLH-DSA signatures.
+
    The placeholder is a file whose comment says `PLACEHOLDER`; binaries
    built with it refuse to self-update with "this build has no release
    signing key", and the Release workflow refuses to build while it is
-   there. Commit `internal/update/minisign.pub`; it is embedded with
-   `go:embed`, so the next release carries the key. No code change is
-   needed.
+   there, and `TestEmbeddedKeyIsValid` fails CI. Commit
+   `internal/update/minisign.pub`; it is embedded with `go:embed`, so the
+   next release carries the key. No code change is needed.
 3. Back up the key (see [Key backup](#key-backup)). Never commit the secret
    key or store it in GitHub secrets.
 
@@ -162,8 +170,12 @@ stops at the first failure:
    binaries, not as tarballs.
 5. **Confirmation**: all hashes are printed and you must type `yes`. There
    is no flag to skip this.
-6. **Sign**: `minisign -S` signs `checksums.txt` with the trusted comment
-   `oc-profiles v0.3.0` (exactly; the updater rejects any other comment).
+6. **Sign**: `minisign -S -s <key> -x checksums.txt.minisig` signs
+   `checksums.txt` with the trusted comment `oc-profiles v0.3.0` (exactly;
+   the updater rejects any other comment). `-x` is always explicit because
+   minisign 2 would name an SLH-DSA signature `checksums.txt.minisig2`,
+   while the updater downloads `checksums.txt.minisig`; the legacy format
+   (`-l`) is never used.
    minisign prompts for the key password itself; the script never reads,
    prints or accepts it. The signature is verified locally and uploaded
    with `gh release upload --clobber`.

@@ -63,10 +63,12 @@ From source: `make install` (to `~/.local/bin`, or `make install PREFIX=/opt/hom
 Each release's `checksums.txt` is signed offline by the maintainer with
 [minisign](https://jedisct1.github.io/minisign/); the public key is
 [`internal/update/minisign.pub`](internal/update/minisign.pub). With the
-archive, `checksums.txt` and `checksums.txt.minisig` in one directory:
+archive, `checksums.txt` and `checksums.txt.minisig` in one directory, and
+minisign 2.x (the key is SLH-DSA, which minisign 0.12 and earlier cannot
+verify):
 
 ```sh
-minisign -Vm checksums.txt -P <public key: the second line of minisign.pub>
+minisign -Vm checksums.txt -x checksums.txt.minisig -P <public key: the second line of minisign.pub>
 shasum -a 256 -c --ignore-missing checksums.txt
 ```
 

@@ -30,10 +30,13 @@ jobs:
             exit 1
           fi
           # A minisign public key file is an "untrusted comment:" line and a
-          # base64 line of 42 bytes ("Ed" + 8-byte key id + 32-byte key).
+          # base64 line of 42 bytes (56 characters): 2 algorithm bytes, an
+          # 8-byte key id and a 32-byte key. "Ed" (Ed25519) encodes as "RW",
+          # "SL" (SLH-DSA, the minisign 2 default) as "U0". Keep in sync with
+          # releaseGuardKeyLine in internal/update/update_test.go.
           if [ "$(grep -c . "$key")" -ne 2 ] \
             || ! sed -n 1p "$key" | grep -q '^untrusted comment: ' \
-            || ! sed -n 2p "$key" | grep -Eq '^RW[A-Za-z0-9+/]{54}$'; then
+            || ! sed -n 2p "$key" | grep -Eq '^(RW|U0)[A-Za-z0-9+/]{54}$'; then
             echo "::error file=$key::$key is not a valid minisign public key"
             exit 1
           fi
