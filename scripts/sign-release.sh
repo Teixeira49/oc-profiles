@@ -111,7 +111,8 @@ echo "origin: $origin_url"
 step "Checking tag $version"
 tag_commit="$(git rev-parse -q --verify "refs/tags/$version^{commit}")" \
   || die "tag $version does not exist locally (git fetch --tags origin)"
-remote_tags="$(git ls-remote --tags origin "refs/tags/$version")" \
+# Ask for the peeled ref explicitly: an exact pattern alone never returns the "^{}" line.
+remote_tags="$(git ls-remote --tags origin "refs/tags/$version" "refs/tags/$version^{}")" \
   || die "cannot list the tags on origin"
 # An annotated tag's commit is on its peeled "^{}" line; a lightweight tag has only one line.
 remote_commit="$(awk -v t="refs/tags/$version^{}" '$2 == t { print $1 }' <<<"$remote_tags")"
