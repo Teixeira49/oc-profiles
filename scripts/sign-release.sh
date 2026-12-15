@@ -247,6 +247,7 @@ want_go="$(awk '$1 == "toolchain" { print $2 }' <<<"$gomod")"
 pinned="$(git show "$tag_commit:.github/workflows/release.yml" | sed -n 's/^ *version: v\([0-9][0-9.]*\) *#.*GoReleaser.*/\1/p')"
 [ -n "$pinned" ] || die "cannot find the pinned GoReleaser version in .github/workflows/release.yml"
 local_goreleaser="$(goreleaser --version 2>/dev/null | awk '/^GitVersion:/ { print $2 }' || true)"
+local_goreleaser="${local_goreleaser#v}" # GoReleaser prints "v2.20.3"; the pin is compared without the "v"
 [ "$local_goreleaser" = "$pinned" ] || die "GoReleaser $pinned is required (the Release workflow's version), found '${local_goreleaser:-unknown}'"
 
 step "Rebuilding $version from a clean clone (GoReleaser $pinned, $go_version)"
