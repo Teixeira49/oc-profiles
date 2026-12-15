@@ -42,13 +42,15 @@ From a release (pick the version, OS and arch from the
 [releases page](https://github.com/Teixeira49/oc-profiles/releases)):
 
 ```sh
-curl -sSL https://github.com/Teixeira49/oc-profiles/releases/download/v0.2.0/oc-profiles_0.2.0_darwin_arm64.tar.gz \
+curl -sSL https://github.com/Teixeira49/oc-profiles/releases/download/v0.3.1/oc-profiles_0.3.1_darwin_arm64.tar.gz \
   | tar -xz oc-profiles
 install -m 0755 oc-profiles ~/.local/bin/
 ```
 
 Release binaries update themselves with `oc-profiles update` (signed
-releases only, see below).
+releases only, see below). Self-update ships in v0.3.1, the first signed
+release: older versions must install v0.3.1 manually once with the command
+above.
 
 With Go (update by running the same command again):
 
@@ -68,7 +70,7 @@ minisign 2.x (the key is SLH-DSA, which minisign 0.12 and earlier cannot
 verify):
 
 ```sh
-minisign -Vm checksums.txt -x checksums.txt.minisig -P <public key: the second line of minisign.pub>
+minisign -Vm checksums.txt -x checksums.txt.minisig -P U0yZUwWc7e1OikAVRlVE0FB6FvZCW9aHbUQZ+fkIlPXaSHnIOBROfMII
 shasum -a 256 -c --ignore-missing checksums.txt
 ```
 

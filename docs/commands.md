@@ -526,21 +526,21 @@ Release tags with build metadata (`v1.2.3+meta`) are refused. Common refusals:
 
 ```
 $ oc-profiles update --check
-Current version: v0.2.0
-Latest version:  v0.3.0 (https://github.com/Teixeira49/oc-profiles/releases/tag/v0.3.0)
-Update available: run `oc-profiles update` to install v0.3.0.
+Current version: v0.3.1
+Latest version:  v0.4.0 (https://github.com/Teixeira49/oc-profiles/releases/tag/v0.4.0)
+Update available: run `oc-profiles update` to install v0.4.0.
 
 $ oc-profiles update
-Current version: v0.2.0
-Target version:  v0.3.0
-Release:         https://github.com/Teixeira49/oc-profiles/releases/tag/v0.3.0
-Install v0.3.0? [y/N]: y
+Current version: v0.3.1
+Target version:  v0.4.0
+Release:         https://github.com/Teixeira49/oc-profiles/releases/tag/v0.4.0
+Install v0.4.0? [y/N]: y
 Downloading and verifying…
-Updated oc-profiles v0.2.0 → v0.3.0 (previous binary kept as /home/me/.local/bin/oc-profiles.old).
+Updated oc-profiles v0.3.1 → v0.4.0 (previous binary kept as /home/me/.local/bin/oc-profiles.old).
 
 $ oc-profiles update --check      # on a development build
 Current version: dev
-Latest version:  v0.3.0 (https://github.com/Teixeira49/oc-profiles/releases/tag/v0.3.0)
+Latest version:  v0.4.0 (https://github.com/Teixeira49/oc-profiles/releases/tag/v0.4.0)
 Note: This is not a release build, so self-update is disabled; install a release from https://github.com/Teixeira49/oc-profiles/releases or run `go install github.com/Teixeira49/oc-profiles/cmd/oc-profiles@latest`.
 ```
 
@@ -555,7 +555,7 @@ binary from running at the same time.
 
 ```
 $ oc-profiles --version
-oc-profiles 0.2.0
+oc-profiles 0.3.1
 ```
 
 ## `help`

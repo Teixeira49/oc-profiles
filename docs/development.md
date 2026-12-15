@@ -128,10 +128,10 @@ cannot produce an update users will install.
 ### Every release
 
 ```sh
-git tag -a v0.3.0 -m "v0.3.0" && git push origin v0.3.0
+git tag -a v0.3.1 -m "v0.3.1" && git push origin v0.3.1
 # wait for the Release workflow to create the DRAFT release
-git checkout v0.3.0          # or pass EXPECTED_COMMIT=<sha> instead
-make sign-release VERSION=v0.3.0
+git checkout v0.3.1          # or pass EXPECTED_COMMIT=<sha> instead
+make sign-release VERSION=v0.3.1
 ```
 
 Only pass `EXPECTED_COMMIT` for a commit you have reviewed: the
@@ -171,7 +171,7 @@ stops at the first failure:
 5. **Confirmation**: all hashes are printed and you must type `yes`. There
    is no flag to skip this.
 6. **Sign**: `minisign -S -s <key> -x checksums.txt.minisig` signs
-   `checksums.txt` with the trusted comment `oc-profiles v0.3.0` (exactly;
+   `checksums.txt` with the trusted comment `oc-profiles v0.3.1` (exactly;
    the updater rejects any other comment). `-x` is always explicit because
    minisign 2 would name an SLH-DSA signature `checksums.txt.minisig2`,
    while the updater downloads `checksums.txt.minisig`; the legacy format
